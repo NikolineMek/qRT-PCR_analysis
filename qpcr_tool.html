@@ -1,0 +1,1953 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qRT-PCR analysis</title>
+<style>
+:root{
+  --ink:#1b2430; --ink-soft:#4a5666; --ink-faint:#8695a6;
+  --paper:#f5f6f3; --card:#ffffff; --line:#dfe3dc; --line-soft:#eceee8;
+  --moss:#2f6b57; --moss-soft:#e4efe9; --moss-line:#a7cebd;
+  --amber:#b5761a; --amber-soft:#f7edda; --amber-line:#e6c98a;
+  --red:#a8342e; --red-soft:#f6e5e2; --red-line:#e2b0aa;
+  --blue:#2b5f8a; --blue-soft:#e6eef5;
+  --focus:#2f6b57;
+  --mono:"SFMono-Regular",ui-monospace,"Cascadia Mono","Roboto Mono",Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-0.01em}
+button{font-family:inherit;font-size:inherit;cursor:pointer}
+input,select,textarea{font-family:inherit;font-size:inherit;color:var(--ink)}
+a{color:var(--moss)}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* layout */
+.app{display:grid;grid-template-columns:230px 1fr;min-height:100vh}
+.rail{background:var(--card);border-right:1px solid var(--line);padding:22px 0;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{padding:0 22px 18px;border-bottom:1px solid var(--line-soft);margin-bottom:14px}
+.brand .title{font-size:15px;font-weight:600}
+.brand .sub{font-size:11.5px;color:var(--ink-faint);margin-top:3px;letter-spacing:.02em}
+.steps{list-style:none;margin:0;padding:0}
+.step{display:flex;align-items:center;gap:11px;padding:9px 22px;color:var(--ink-soft);cursor:pointer;border-left:2px solid transparent;font-size:13.5px}
+.step:hover{background:var(--paper)}
+.step.active{color:var(--ink);border-left-color:var(--moss);background:var(--moss-soft);font-weight:600}
+.step.done .dot{background:var(--moss);border-color:var(--moss);color:#fff}
+.step .dot{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:var(--ink-faint);flex:0 0 auto}
+.step.active .dot{border-color:var(--moss);color:var(--moss)}
+.step.done.active .dot{color:#fff}
+.step.locked{opacity:.45;pointer-events:none}
+
+.main{padding:34px 40px 90px;max-width:1080px}
+.pagehead{margin-bottom:22px}
+.pagehead .eyebrow{font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--moss);font-weight:600}
+.pagehead h2{font-size:23px;margin-top:5px}
+.pagehead p{color:var(--ink-soft);margin:8px 0 0;max-width:62ch}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin-bottom:18px}
+.card h3{font-size:15px;margin-bottom:4px}
+.card .hint{color:var(--ink-faint);font-size:12.5px;margin-bottom:14px}
+.row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field label{font-size:12.5px;font-weight:600;color:var(--ink-soft)}
+.field .note{font-size:11.5px;color:var(--ink-faint);font-weight:400}
+input[type=text],input[type=number],select,textarea{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--focus);outline-offset:-1px;border-color:var(--focus)}
+textarea{resize:vertical;font-family:var(--mono);font-size:12.5px}
+
+.btn{padding:8px 15px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:600}
+.btn:hover{border-color:var(--ink-faint)}
+.btn.primary{background:var(--moss);border-color:var(--moss);color:#fff}
+.btn.primary:hover{background:#265a49}
+.btn.ghost{border-color:transparent;color:var(--moss);padding:8px 8px}
+.btn.small{padding:5px 10px;font-size:12.5px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btnrow{display:flex;gap:10px;align-items:center;margin-top:6px}
+
+.drop{border:1.5px dashed var(--moss-line);border-radius:12px;background:var(--moss-soft);padding:30px;text-align:center;color:var(--ink-soft);cursor:pointer}
+.drop.over{background:#d6e9df;border-color:var(--moss)}
+.drop strong{color:var(--ink)}
+
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{text-align:left;padding:6px 9px;border-bottom:1px solid var(--line-soft)}
+th{font-weight:600;color:var(--ink-soft);background:var(--paper);position:sticky;top:0;font-size:11.5px;letter-spacing:.02em}
+td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tablewrap{overflow:auto;max-height:520px;border:1px solid var(--line);border-radius:10px}
+tr.flagged td{background:var(--amber-soft)}
+tr.excluded td{opacity:.5;text-decoration:line-through}
+td.nd{color:var(--ink-faint);font-style:italic}
+tr.dropped td{background:var(--line-soft)}
+tr.dropped td:not(:first-child){opacity:.5}
+tr.dropped td.mono{text-decoration:line-through}
+.subhead{font-size:12.5px;font-weight:600;color:var(--ink-soft);margin:14px 0 6px}
+.pill{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11px;font-weight:600}
+.pill.hk{background:var(--blue-soff);background:var(--blue-soft);color:var(--blue)}
+.pill.goi{background:var(--moss-soft);color:var(--moss)}
+.pill.warn{background:var(--amber-soft);color:var(--amber)}
+.pill.bad{background:var(--red-soft);color:var(--red)}
+.pill.ntc{background:#ececec;color:#555}
+
+.tag{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:12.5px;margin:0 6px 6px 0;cursor:pointer;user-select:none}
+.tag input{margin:0}
+.tag.on{border-color:var(--moss);background:var(--moss-soft);color:var(--moss);font-weight:600}
+
+.grid-plate{display:grid;gap:2px;font-size:9px;overflow:auto}
+.wellcell{border-radius:3px;padding:3px 2px;text-align:center;line-height:1.15;border:1px solid transparent;min-width:34px}
+.wellcell .s{font-weight:600}
+.wellcell .p{color:var(--ink-soft)}
+.wellcell.empty{background:var(--line-soft);color:var(--ink-faint)}
+
+.callout{border:1px solid var(--moss-line);background:var(--moss-soft);border-radius:10px;padding:13px 15px;font-size:13px;color:var(--ink);margin-bottom:16px}
+.callout.warn{border-color:var(--amber-line);background:var(--amber-soft)}
+.callout.info{border-color:#c9d6e4;background:var(--blue-soft)}
+.callout b{font-weight:600}
+
+.kv{display:flex;gap:26px;flex-wrap:wrap;margin-top:6px}
+.kv div{font-size:12.5px}
+.kv .k{color:var(--ink-faint);font-size:11px;letter-spacing:.03em;text-transform:uppercase}
+.kv .v{font-family:var(--mono);font-size:15px;font-weight:600}
+
+.footbar{position:fixed;bottom:0;left:230px;right:0;background:var(--card);border-top:1px solid var(--line);padding:12px 40px;display:flex;justify-content:space-between;align-items:center}
+.hidden{display:none!important}
+.muted{color:var(--ink-faint)}
+.small{font-size:12px}
+details{margin-top:8px}
+summary{cursor:pointer;color:var(--moss);font-weight:600;font-size:12.5px}
+svg text{font-family:var(--sans)}
+.let{font-weight:700;font-size:13px}
+.chartgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+.chartcard{border:1px solid var(--line);border-radius:10px;padding:10px 8px 4px;background:var(--card)}
+.chartcard h4{margin:0 0 2px 8px;font-size:14px;font-style:italic}
+@media(max-width:820px){.app{grid-template-columns:1fr}.rail{position:static;height:auto}.footbar{left:0}}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="rail">
+    <div class="brand">
+      <div class="title">qRT-PCR analysis</div>
+      <div class="sub">ΔCt · geomean of housekeeping genes</div>
+    </div>
+    <ul class="steps" id="steps"></ul>
+    <div style="padding:16px 22px 0" id="railActions">
+      <button class="btn small primary" style="width:100%" onclick="saveProject()">Save project</button>
+      <button class="btn small" style="width:100%;margin-top:6px" onclick="showDashboard()">Projects</button>
+      <button class="btn small ghost" style="width:100%;margin-top:6px" onclick="loadDemo()">Load Plate A example</button>
+      <button class="btn small ghost" style="width:100%;margin-top:2px" onclick="resetAll()">Start over</button>
+      <div id="saveStatus" class="small muted" style="margin-top:8px;text-align:center"></div>
+    </div>
+  </nav>
+  <main class="main" id="main"></main>
+</div>
+<div class="footbar" id="footbar">
+  <div class="small muted" id="footstatus">No data loaded</div>
+  <div class="btnrow">
+    <button class="btn" id="backBtn" onclick="go(-1)">Back</button>
+    <button class="btn primary" id="nextBtn" onclick="go(1)">Next</button>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   qRT-PCR analysis tool  —  self-contained, no dependencies
+   Method: mean Ct per gene → geometric mean of housekeeping Ct
+           → ΔCt = Ct_gene − geomean → −ΔCt (stats) → 2^−ΔCt (expr)
+   Matches the R pipeline (Perryman 2026) numerically.
+   ============================================================ */
+
+/* ---------- global state ---------- */
+const S = {
+  experiment: "",
+  plates: [],          // {name, wells:[{well,row,col,cq,melt}], rowSample:{A:".."}}
+  cols: 24, rowsN: 16,
+  primerByCol: {},     // col(int) -> primer name
+  primers: [],         // ordered unique primer names
+  housekeeping: [],    // primer names used as reference
+  ntcRows: [],         // plate-row letters treated as negative control (excluded)
+  excluded: new Set(), // "plateName|well" excluded by user
+  meta: {},            // sampleId -> {name,genotype,condition,inoculation}
+  ctThreshold: 0.5,
+  meltTol: 1.0,
+  layoutMode: "grid",   // "grid" | "file" | "map"
+  override: {},          // "plate|well" -> {sample?, primer?}
+  mapAssign: {},         // well -> {sample, primer} from an uploaded plate map
+  dropNTC: true,         // drop wells whose Content/Sample looks like a no-template control
+  statGroup: "genotype",
+  correction: "BH",
+  alpha: 0.05,
+  fcGroup: "genotype",
+  fcControl: "",
+  fcWithin: "",
+  gGene:"", gGroup:"genotype", gGroup2:"", gType:"dot", gValue:"expr",
+  gLetters:true, gPoints:true, gLogY:false, gPalette:"lab", gYMin:"", gYMax:"", gOrder:[],
+  ndFloor:false,       // give sample×gene with no usable wells the floor value (2^(40−Ct)/10 scale)
+  ndFloorVal:0.2,      // floor on the 2^(40−Ct)/10 scale; 0.2 ≡ Ct 39
+  dropSamples: [],     // sample IDs left out of all analysis
+  bgMap: {},           // genotype -> genetic background (cultivar)
+  bgRef: {},           // background -> reference (wild-type) genotype
+  fcMode: "group",     // "group" = one control group; "background" = each line vs WT of its own background
+  fcCalCond: "",       // background mode: condition the calibrator WT is taken from ("__same" = sample's own)
+  fcCalInoc: "",       // background mode: inoculation the calibrator WT is taken from ("__any" = any)
+  statWithin: [],      // run tests separately within each level of these variables
+  rTissue: "",         // long export for R: value for the Tissue column
+  rUnderscore: true,   // long export for R: spaces → underscores in names
+};
+let STEP = 0;
+const STEP_NAMES = ["Setup","Plate layout","Sample info","Check & exclude","Results","Statistics","Fold change","Graphs"];
+
+/* ---------- tiny helpers ---------- */
+const $ = (s,el=document)=>el.querySelector(s);
+const rowLetters = n => Array.from({length:n},(_,i)=>String.fromCharCode(65+i));
+const isNum = v => typeof v==="number" && isFinite(v);
+function mean(a){const x=a.filter(isNum);return x.length?x.reduce((s,v)=>s+v,0)/x.length:null;}
+function geomean(a){const x=a.filter(v=>isNum(v)&&v>0);if(!x.length)return null;return Math.exp(x.reduce((s,v)=>s+Math.log(v),0)/x.length);}
+function median(a){const x=a.filter(isNum).slice().sort((p,q)=>p-q);if(!x.length)return null;const m=Math.floor(x.length/2);return x.length%2?x[m]:(x[m-1]+x[m])/2;}
+function round(v,d=3){return isNum(v)?Number(v.toFixed(d)):v;}
+function fmt(v,d=3){return isNum(v)?v.toFixed(d):"—";}
+function uniq(a){return [...new Set(a)];}
+
+/* ---------- CFX Maestro parsing ---------- */
+function parseCFX(text){
+  text = text.replace(/\r/g,"");
+  const lines = text.split("\n");
+  // find header row containing Well and Cq
+  let hi = -1, delim = ",";
+  for(let i=0;i<lines.length;i++){
+    const l = lines[i];
+    const commas = (l.match(/,/g)||[]).length, tabs = (l.match(/\t/g)||[]).length;
+    const d = tabs>commas ? "\t" : ",";
+    const cells = l.split(d).map(c=>c.trim().toLowerCase());
+    if(cells.includes("well") && (cells.includes("cq")||cells.includes("ct"))){ hi=i; delim=d; break; }
+  }
+  if(hi<0) throw new Error("Could not find a header row with 'Well' and 'Cq'. Is this a CFX Maestro export?");
+  const head = lines[hi].split(delim).map(c=>c.trim().toLowerCase());
+  const iWell = head.indexOf("well");
+  const iCq = head.includes("cq")?head.indexOf("cq"):head.indexOf("ct");
+  let iMelt = head.findIndex(c=>c.startsWith("melt"));
+  const iTarget = head.findIndex(c=>c==="target"||c==="target name"||c==="gene");
+  const iSample = head.findIndex(c=>c==="sample"||c==="sample name");
+  const iContent= head.indexOf("content");
+  const clean = v => (v==null||v===""||/^(none|n\/a|nan)$/i.test(v))?"":v;
+  const wells=[];
+  for(let i=hi+1;i<lines.length;i++){
+    if(!lines[i].trim()) continue;
+    const c = lines[i].split(delim).map(x=>x.trim());
+    const well = c[iWell];
+    if(!well || !/^[A-P]\d{1,2}$/i.test(well)) continue;
+    const row = well[0].toUpperCase();
+    const col = parseInt(well.slice(1),10);
+    let cq = c[iCq]; cq = (cq===""||cq==null||/^(none|n\/a|nan)$/i.test(cq))?null:parseFloat(cq);
+    if(!isNum(cq)) cq=null;
+    let melt = iMelt>=0 ? c[iMelt] : "";
+    melt = (melt===""||melt==null||/^none$/i.test(melt))?null:parseFloat(melt);
+    if(!isNum(melt)) melt=null;
+    wells.push({well:well.toUpperCase(),row,col,cq,melt,
+      fTarget: iTarget>=0?clean(c[iTarget]):"",
+      fSample: iSample>=0?clean(c[iSample]):"",
+      content: iContent>=0?clean(c[iContent]):""});
+  }
+  if(!wells.length) throw new Error("No wells parsed from the file.");
+  return wells;
+}
+
+/* ---------- plate-map parsing (upload a layout grid) ---------- */
+function parsePlateMap(text){
+  text=text.replace(/\r/g,"");
+  const rawLines=text.split("\n").filter(l=>l.trim().length);
+  if(!rawLines.length) throw new Error("The plate map file is empty.");
+  const delim = rawLines[0].includes("\t")?"\t":",";
+  const rowsArr=rawLines.map(l=>l.split(delim).map(c=>c.trim()));
+  let numRow=-1,best=0;
+  rowsArr.forEach((cells,i)=>{const ints=cells.filter(c=>/^\d{1,2}$/.test(c)).length; if(ints>=6&&ints>best){best=ints;numRow=i;}});
+  if(numRow<0) throw new Error("Couldn't find the column-number header row (a row of 1,2,3…). Include the column numbers so the tool can line up the columns.");
+  const fieldToCol={}; rowsArr[numRow].forEach((c,j)=>{ if(/^\d{1,2}$/.test(c)) fieldToCol[j]=parseInt(c);});
+  const primerRow = (numRow-1>=0 && rowsArr[numRow-1].some(c=>c&&!/^\d{1,2}$/.test(c))) ? numRow-1 : -1;
+  const headerPrimerCol={}; const knownPrimers=new Set();
+  if(primerRow>=0){ rowsArr[primerRow].forEach((c,j)=>{ if(c && fieldToCol[j]){ headerPrimerCol[fieldToCol[j]]=c; knownPrimers.add(c);} }); }
+  const hpCols=Object.keys(headerPrimerCol).map(Number).sort((a,b)=>a-b);
+  let rep=3; if(hpCols.length>=2){rep=Math.min(...hpCols.slice(1).map((c,i)=>c-hpCols[i]));}
+  const primerByColLocal={}; hpCols.forEach(c=>{ for(let k=0;k<rep;k++)primerByColLocal[c+k]=headerPrimerCol[c];});
+  const dataRows=rowsArr.filter(cells=>/^[A-P]$/i.test(cells[0]));
+  if(!dataRows.length) throw new Error("No plate rows found. Rows should start with a single letter A–P.");
+  const allCols=Object.values(fieldToCol); const maxCol=Math.max(...allCols);
+  const covered=new Set(Object.keys(primerByColLocal).map(Number));
+  const blocks=[];
+  hpCols.forEach(c=>blocks.push({start:c,cols:Array.from({length:rep},(_,k)=>c+k),headerPrimer:headerPrimerCol[c]}));
+  let c=1; while(c<=maxCol){ if(!covered.has(c)){ const cols=[]; for(let k=0;k<rep;k++)cols.push(c+k); blocks.push({start:c,cols,headerPrimer:null}); c+=rep; } else c++; }
+  blocks.sort((a,b)=>a.start-b.start);
+  const colToField={}; Object.entries(fieldToCol).forEach(([j,col])=>colToField[col]=+j);
+  const assign={}; const samples=new Set(), primers=new Set();
+  for(const cells of dataRows){
+    const R=cells[0].toUpperCase(); let lastSample=null;
+    for(const bl of blocks){
+      const vals=bl.cols.map(col=>{const f=colToField[col]; return f!=null?(cells[f]||""):"";});
+      let sample = (vals[0] && !knownPrimers.has(vals[0])) ? vals[0] : null;
+      if(sample) lastSample=sample; else sample=lastSample;
+      let primer = bl.headerPrimer || vals.find(v=>knownPrimers.has(v)) || null;
+      if(sample && primer){
+        bl.cols.forEach(col=>{ if(col>=1&&col<=maxCol){ assign[R+String(col).padStart(2,"0")]={sample,primer}; }});
+        samples.add(sample); primers.add(primer);
+      }
+    }
+  }
+  if(!Object.keys(assign).length) throw new Error("Parsed the grid but couldn't assign any wells — check that primer names sit in a header row above the numbers, and sample names are in the first column of each group.");
+  return {assign, samples:[...samples], primers:[...primers], rep};
+}
+
+/* ---------- layout application ---------- */
+const NTC_RE=/^(ntc|neg|neg[\s-]?ctrl|negative|water|h2o|no[\s-]?template|blank)$/i;
+function effPrimer(plate,w){
+  const o=S.override[plate.name+"|"+w.well];
+  if(o&&o.primer) return o.primer;
+  if(S.layoutMode==="map"){ const a=S.mapAssign[w.well]; return (a&&a.primer)||null; }
+  if(S.layoutMode==="file") return w.fTarget||null;
+  return S.primerByCol[w.col]||null;
+}
+function effSample(plate,w){
+  const o=S.override[plate.name+"|"+w.well];
+  if(o&&o.sample) return o.sample;
+  if(S.layoutMode==="map"){ const a=S.mapAssign[w.well]; return (a&&a.sample)||null; }
+  if(S.layoutMode==="file") return w.fSample||null;
+  return plate.rowSample[w.row]||null;
+}
+/* kept for backward calls */
+function primerFor(col){ return S.primerByCol[col]||null; }
+function sampleFor(plate,row){ return plate.rowSample[row]||null; }
+
+function refreshPrimerList(){
+  const set=[]; const add=p=>{if(p&&!set.includes(p))set.push(p);};
+  if(S.plates.length){ for(const plate of S.plates) for(const w of plate.wells) add(effPrimer(plate,w)); }
+  else if(S.layoutMode==="map"){ Object.values(S.mapAssign).forEach(a=>add(a&&a.primer)); }
+  S.primers=set;
+  S.housekeeping=S.housekeeping.filter(h=>set.includes(h));
+}
+
+/* build the tidy long table used by the engine */
+function buildLong(){
+  const rows=[];
+  for(const plate of S.plates){
+    for(const w of plate.wells){
+      const sample=effSample(plate,w), primer=effPrimer(plate,w);
+      if(!sample||!primer) continue;
+      if(S.ntcRows.includes(w.row)) continue;
+      if(S.dropNTC && (NTC_RE.test((w.content||"").trim()) || NTC_RE.test(sample.trim()))) continue;
+      const key=plate.name+"|"+w.well;
+      rows.push({plate:plate.name, well:w.well, row:w.row, col:w.col,
+                 sample, primer, cq:w.cq, melt:w.melt,
+                 excluded:S.excluded.has(key), key});
+    }
+  }
+  return rows;
+}
+function sampleList(){
+  const seen=new Set(), out=[];
+  for(const r of buildLong()){ if(!seen.has(r.sample)){seen.add(r.sample);out.push(r.sample);} }
+  return out;
+}
+/* ---------- samples left out of analysis ---------- */
+function analysisSamples(){ const d=new Set(S.dropSamples||[]); return sampleList().filter(s=>!d.has(s)); }
+function isDropped(s){ return (S.dropSamples||[]).includes(s); }
+function toggleDropSample(s){ S.dropSamples=S.dropSamples||[]; const i=S.dropSamples.indexOf(s); if(i>=0)S.dropSamples.splice(i,1); else S.dropSamples.push(s); pageMeta(); setFoot(); touchAutosave(); }
+function dropByField(){
+  const f=($("#dropField")||{}).value, v=($("#dropValue")||{}).value;
+  if(!f||v==null) return;
+  S.dropSamples=S.dropSamples||[];
+  sampleList().filter(s=>((S.meta[s]||{})[f]||"")===v).forEach(s=>{ if(!S.dropSamples.includes(s)) S.dropSamples.push(s); });
+  pageMeta(); setFoot(); touchAutosave();
+}
+function restoreAllSamples(){ S.dropSamples=[]; pageMeta(); setFoot(); touchAutosave(); }
+
+/* ---------- genetic background (cultivar) per genotype ---------- */
+const WT_RE=/^(wt|wild[\s-]?type)\b[\s_:\-]*(.*)$/i;
+const natCmp=(a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true});
+function allGenotypes(){ return uniq(sampleList().map(s=>(S.meta[s]||{}).genotype||"").filter(Boolean)).sort(natCmp); }
+function guessBackgrounds(){
+  S.bgMap=S.bgMap||{};
+  const gs=allGenotypes(), wts=gs.filter(g=>WT_RE.test(g));
+  for(const g of wts){ if(!(g in S.bgMap)){ const m=g.match(WT_RE); S.bgMap[g]=(m[2]||"").trim()||g; } }
+  if(wts.length===1){ for(const g of gs) if(!(g in S.bgMap)) S.bgMap[g]=S.bgMap[wts[0]]; }
+}
+function syncBg(){
+  for(const s of sampleList()){ const m=(S.meta[s] ||= {}); const b=(S.bgMap||{})[m.genotype||""]; m.background = b||""; }
+}
+function bgList(){ return uniq(Object.entries(S.bgMap||{}).filter(([g,b])=>b&&allGenotypes().includes(g)).map(([g,b])=>b)); }
+function genotypesIn(bg){ return allGenotypes().filter(g=>(S.bgMap||{})[g]===bg); }
+function refFor(bg){
+  const gs=genotypesIn(bg); if(!gs.length) return null;
+  const r=(S.bgRef||{})[bg]; if(r&&gs.includes(r)) return r;
+  return gs.find(g=>WT_RE.test(g))||null;
+}
+function setBg(g,v){
+  if(v==="__new"){ v=prompt("Name of the background (cultivar), e.g. Nipponbare:"); if(v==null){ pageMeta(); return; } }
+  S.bgMap=S.bgMap||{}; S.bgMap[g]=(v||"").trim(); syncBg(); pageMeta(); setFoot(); touchAutosave();
+}
+function setBgRef(bg,g){ S.bgRef=S.bgRef||{}; S.bgRef[bg]=g; }
+function goiList(){ return S.primers.filter(p=>!S.housekeeping.includes(p)); }
+
+/* ---------- QC: flag technical-rep outliers & melt anomalies ---------- */
+function qcGroups(){
+  const long = buildLong();
+  const groups={};
+  for(const r of long){
+    const k=r.sample+"||"+r.primer;
+    (groups[k] ||= {sample:r.sample,primer:r.primer,wells:[]}).wells.push(r);
+  }
+  const out=[];
+  for(const g of Object.values(groups)){
+    const kept = g.wells.filter(w=>!w.excluded && isNum(w.cq));
+    const cqs = kept.map(w=>w.cq);
+    const range = cqs.length>1 ? Math.max(...cqs)-Math.min(...cqs) : 0;
+    const ctFail = kept.length>=2 && range>S.ctThreshold;
+    // which single well, if dropped, brings the rest within threshold
+    let ctOutlier=null;
+    if(ctFail && kept.length>=3){
+      for(const cand of kept){
+        const rest=cqs.filter(v=>v!==cand.cq);
+        if(rest.length>=2 && (Math.max(...rest)-Math.min(...rest))<=S.ctThreshold){ctOutlier=cand.well;break;}
+      }
+    }
+    // melt anomalies
+    const melts = kept.map(w=>w.melt).filter(isNum);
+    const med = median(melts);
+    const meltBad = kept.filter(w=> (isNum(w.melt)&&isNum(med)&&Math.abs(w.melt-med)>S.meltTol) || (w.melt==null&&melts.length>0));
+    const noAmp = g.wells.filter(w=>!w.excluded && w.cq==null);
+    if(ctFail || meltBad.length || noAmp.length){
+      out.push({...g, range, ctFail, ctOutlier, meltBad:meltBad.map(w=>w.well), noAmp:noAmp.map(w=>w.well)});
+    }
+  }
+  return out.sort((a,b)=> (b.ctFail-a.ctFail) || (b.range-a.range));
+}
+
+/* ---------- the engine: ΔCt with n-gene geomean ---------- */
+/* Non-detect floor (2^(40−Ct)/10 convention, Güimil et al. 2005 PNAS 102:8066):
+   expression on that scale after normalising to the reference genes is
+   2^(40 − meanRefCt − ΔCt)/10, where meanRefCt is the mean reference Ct across samples.
+   A floor F on that scale equals Ct 40 − log2(10F)  (0.2 → Ct 39).
+   With the floor on, sample×gene combinations that were run but have no usable wells
+   get F, any detected value below F is raised to F, and −ΔCt / 2^−ΔCt / fold change
+   all use the matching value so stats and graphs stay consistent. */
+function ndFloorVal(){ const x=parseFloat(S.ndFloorVal); return x>0? x : 0.2; }
+function ndFloorCt(){ return 40-Math.log2(10*ndFloorVal()); }
+function setNdFloorVal(v){ const x=parseFloat(v); S.ndFloorVal = x>0? x : 0.2; }
+function fmtFloor(){ return String(round(ndFloorVal(),4)); }
+function computeExpression(){
+  const all = buildLong();
+  const long = all.filter(r=>!r.excluded && isNum(r.cq));
+  const ran = new Set(all.map(r=>r.sample+"||"+r.primer)); // sample×primer that has any wells at all
+  syncBg();
+  const samples = analysisSamples();
+  const hk = S.housekeeping.slice();
+  const goi = goiList();
+  // mean Ct per sample × primer
+  const meanCt={};
+  for(const s of samples){meanCt[s]={};}
+  const byKey={};
+  for(const r of long){(byKey[r.sample+"||"+r.primer] ||= []).push(r.cq);}
+  for(const s of samples) for(const p of S.primers){
+    const arr=byKey[s+"||"+p];
+    meanCt[s][p]= arr&&arr.length? mean(arr): null;
+  }
+  // reference geomean per sample, and its mean across samples (anchor for the 2^(40−Ct)/10 scale)
+  const geo={};
+  for(const s of samples){ const hv=hk.map(h=>meanCt[s][h]).filter(isNum); geo[s]=hv.length? geomean(hv): null; }
+  const meanRefCt = mean(Object.values(geo));
+  const floorOn = !!S.ndFloor && isNum(meanRefCt);
+  const F = ndFloorVal();
+  const ndctFloor = isNum(meanRefCt)? meanRefCt-ndFloorCt() : null;   // −ΔCt that corresponds to the floor
+  let nNoWells=0, nND=0, nBelow=0;
+  const res=[];
+  for(const s of samples){
+    const hkVals = hk.map(h=>meanCt[s][h]).filter(isNum);
+    const geoCt = geo[s];
+    const rec={sample:s, geoCt, nHK:hkVals.length, hkMissing: hk.filter(h=>!isNum(meanCt[s][h]))};
+    for(const g of goi){
+      const ctm = meanCt[s][g];
+      let dct=null, nd="";
+      if(isNum(ctm)&&isNum(geoCt)){
+        dct = ctm-geoCt;
+        if(floorOn && -dct < ndctFloor){ dct=-ndctFloor; nd="below"; nBelow++; }
+      } else if(isNum(geoCt) && ran.has(s+"||"+g)){
+        nNoWells++; rec[g+"__nowells"]=true;
+        if(floorOn){ dct=-ndctFloor; nd="nd"; nND++; }
+      }
+      if(isNum(dct)){
+        rec[g+"__dct"]=dct; rec[g+"__ndct"]=-dct; rec[g+"__expr"]=Math.pow(2,-dct);
+        rec[g+"__paper"]= nd? F : Math.pow(2,40-meanRefCt-dct)/10;
+      } else { rec[g+"__dct"]=null; rec[g+"__ndct"]=null; rec[g+"__expr"]=null; rec[g+"__paper"]=null; }
+      rec[g+"__ctmean"]=ctm??null; rec[g+"__nd"]=nd;
+    }
+    res.push(rec);
+  }
+  return {res, goi, samples, meanRefCt, ndctFloor, floorOn, nNoWells, nND, nBelow};
+}
+
+/* ---------- statistics ---------- */
+function gammaln(x){const c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,0.1208650973866179e-2,-0.5395239384953e-5];let y=x,t=x+5.5;t-=(x+0.5)*Math.log(t);let s=1.000000000190015;for(let j=0;j<6;j++){y++;s+=c[j]/y;}return -t+Math.log(2.5066282746310005*s/x);}
+function gammp(a,x){ if(x<=0)return 0; if(x<a+1){let ap=a,sum=1/a,del=1/a;for(let n=1;n<=300;n++){ap++;del*=x/ap;sum+=del;if(Math.abs(del)<Math.abs(sum)*1e-13)break;}return sum*Math.exp(-x+a*Math.log(x)-gammaln(a));}else{const FP=1e-300;let b=x+1-a,c=1/FP,d=1/b,h=d;for(let i=1;i<=300;i++){const an=-i*(i-a);b+=2;d=an*d+b;if(Math.abs(d)<FP)d=FP;c=b+an/c;if(Math.abs(c)<FP)c=FP;d=1/d;const del=d*c;h*=del;if(Math.abs(del-1)<1e-13)break;}return 1-Math.exp(-x+a*Math.log(x)-gammaln(a))*h;}}
+function chisqSF(x,k){return 1-gammp(k/2,x/2);}
+function erf(x){const t=1/(1+0.3275911*Math.abs(x));const y=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-0.284496736)*t+0.254829592)*t*Math.exp(-x*x);return x>=0?y:-y;}
+function normSF(z){return 1-0.5*(1+erf(z/Math.SQRT2));}
+
+function ranksWithTies(vals){ // returns {ranks:[], tieTerm:Σ(t^3−t)}
+  const idx=vals.map((v,i)=>[v,i]).sort((a,b)=>a[0]-b[0]);
+  const ranks=new Array(vals.length); let tie=0,i=0;
+  while(i<idx.length){let j=i;while(j+1<idx.length&&idx[j+1][0]===idx[i][0])j++;const r=(i+j+2)/2;for(let k=i;k<=j;k++)ranks[idx[k][1]]=r;const t=j-i+1;if(t>1)tie+=t*t*t-t;i=j+1;}
+  return {ranks,tie};
+}
+function kruskal(groups){ // groups: {name:[values]}
+  const names=Object.keys(groups).filter(n=>groups[n].length>0);
+  const all=[]; names.forEach(n=>groups[n].forEach(v=>all.push(v)));
+  const N=all.length; const {ranks,tie}=ranksWithTies(all);
+  let pos=0; const meanRank={}, n={};
+  for(const nm of names){const g=groups[nm];const rs=ranks.slice(pos,pos+g.length);pos+=g.length;meanRank[nm]=mean(rs);n[nm]=g.length;}
+  let H=0; for(const nm of names){H+=n[nm]*Math.pow(meanRank[nm]-(N+1)/2,2);} H*=12/(N*(N+1));
+  const C=1-tie/(N*N*N-N); const Hc = C>0? H/C : H;
+  const df=names.length-1; const p=df>0?chisqSF(Hc,df):1;
+  return {H:Hc, df, p, names, meanRank, n, N, tie, ranks};
+}
+function dunn(groups, kw, correction){
+  const {names,meanRank,n,N,tie}=kw;
+  const sigma2 = (N*(N+1)/12) - tie/(12*(N-1));
+  const pairs=[];
+  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
+    const a=names[i],b=names[j];
+    const se=Math.sqrt(sigma2*(1/n[a]+1/n[b]));
+    const z=Math.abs(meanRank[a]-meanRank[b])/se;
+    pairs.push({a,b,i,j,z,p:2*normSF(z)});
+  }
+  // adjust
+  if(correction==="BH"){
+    const m=pairs.length; const order=pairs.map((p,k)=>k).sort((x,y)=>pairs[x].p-pairs[y].p);
+    let prev=1;
+    for(let r=m-1;r>=0;r--){const k=order[r];const adj=Math.min(prev,pairs[k].p*m/(r+1));pairs[k].padj=adj;prev=adj;}
+  } else if(correction==="bonf"){
+    pairs.forEach(p=>p.padj=Math.min(1,p.p*pairs.length));
+  } else { pairs.forEach(p=>p.padj=p.p); }
+  return pairs;
+}
+/* compact letter display (insert-and-absorb, Piepho 2004) */
+function compactLetters(names, sigSet, orderByDesc){
+  const idx=Object.fromEntries(names.map((n,i)=>[n,i]));
+  const sig=(a,b)=>sigSet.has(a<b?a+"|"+b:b+"|"+a);
+  let cols=[new Set(names)];
+  const subset=(A,B)=>{for(const x of A)if(!B.has(x))return false;return true;};
+  const same=(A,B)=>A.size===B.size&&subset(A,B);
+  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
+    if(!sig(names[i],names[j]))continue;
+    const nc=[];
+    for(const col of cols){
+      if(col.has(names[i])&&col.has(names[j])){const c1=new Set(col);c1.delete(names[i]);const c2=new Set(col);c2.delete(names[j]);nc.push(c1,c2);}
+      else nc.push(col);
+    }
+    // absorb subsets
+    const keep=[];
+    for(let a=0;a<nc.length;a++){let sub=false;for(let b=0;b<nc.length;b++){if(a===b)continue;if(subset(nc[a],nc[b])&&!(same(nc[a],nc[b])&&a<b)){sub=true;break;}}if(!sub)keep.push(nc[a]);}
+    // dedupe
+    const dd=[];for(const c of keep){if(!dd.some(x=>same(x,c)))dd.push(c);}
+    cols=dd;
+  }
+  // order columns so 'a' goes to highest group
+  cols.sort((A,B)=>{const ma=Math.max(...[...A].map(x=>orderByDesc[x]));const mb=Math.max(...[...B].map(x=>orderByDesc[x]));return mb-ma;});
+  const letters=Object.fromEntries(names.map(n=>[n,""]));
+  cols.forEach((col,ci)=>{const L=String.fromCharCode(97+ci);for(const nm of col)letters[nm]+=L;});
+  // sort each group's letters
+  for(const nm of names)letters[nm]=letters[nm].split("").sort().join("")||"a";
+  return letters;
+}
+/* two-sample Wilcoxon rank-sum / Mann–Whitney, two-sided.
+   Exact permutation p from the distribution of the rank sum (mid-ranks for ties) when N ≤ 60;
+   normal approximation with tie and continuity correction above that. */
+function mannWhitney(x,y){
+  const all=x.concat(y), n1=x.length, n2=y.length, N=n1+n2;
+  const {ranks,tie}=ranksWithTies(all);
+  const W=ranks.slice(0,n1).reduce((s,v)=>s+v,0), E=n1*(N+1)/2, obs=Math.abs(W-E);
+  const U=W-n1*(n1+1)/2;
+  if(N<=60){
+    const r2=ranks.map(r=>Math.round(r*2)); const maxS=r2.reduce((s,v)=>s+v,0);
+    const dp=[...Array(n1+1)].map(()=>new Float64Array(maxS+1)); dp[0][0]=1;
+    let used=0;
+    for(const v of r2){ used++; for(let k=Math.min(used,n1);k>=1;k--){ const cur=dp[k], prev=dp[k-1]; for(let s=maxS;s>=v;s--){ const q=prev[s-v]; if(q) cur[s]+=q; } } }
+    let tot=0, ext=0; const d=dp[n1];
+    for(let s=0;s<=maxS;s++){ if(!d[s])continue; tot+=d[s]; if(Math.abs(s/2-E)>=obs-1e-9) ext+=d[s]; }
+    return {U,W,p:Math.min(1,ext/tot),exact:true};
+  }
+  const varW=n1*n2/12*((N+1)-tie/(N*(N-1)));
+  const z=varW>0?Math.max(0,obs-0.5)/Math.sqrt(varW):0;
+  return {U,W,p:Math.min(1,2*normSF(z)),exact:false};
+}
+const grpSort=(a,b)=>(WT_RE.test(b)-WT_RE.test(a))||natCmp(a,b);
+/* one comparison among groups {name:[−ΔCt]}: Kruskal–Wallis + Dunn for ≥3 groups, exact Mann–Whitney for 2 */
+function testGroups(groups){
+  const names=Object.keys(groups).filter(n=>groups[n].length).sort(grpSort);
+  const gmean=Object.fromEntries(names.map(n=>[n,mean(groups[n])]));
+  const n=Object.fromEntries(names.map(x=>[x,groups[x].length]));
+  if(names.length<2) return {method:"none",names,gmean,n,p:null,letters:Object.fromEntries(names.map(x=>[x,""]))};
+  if(names.length===2){
+    const [a,b]=names; const mw=mannWhitney(groups[a],groups[b]);
+    const sig=new Set(mw.p<S.alpha?[a<b?a+"|"+b:b+"|"+a]:[]);
+    return {method:"MW",names,gmean,n,p:mw.p,stat:mw.U,exact:mw.exact,letters:compactLetters(names,sig,gmean)};
+  }
+  const gg=Object.fromEntries(names.map(x=>[x,groups[x]]));
+  const kw=kruskal(gg); const pairs=dunn(gg,kw,S.correction);
+  const sig=new Set(pairs.filter(p=>p.padj<S.alpha).map(p=>p.a<p.b?p.a+"|"+p.b:p.b+"|"+p.a));
+  return {method:"KW",names,gmean,n,p:kw.p,stat:kw.H,df:kw.df,pairs,letters:compactLetters(kw.names,sig,gmean)};
+}
+function fmtP(p){ return !isNum(p)?"—":(p<1e-4?p.toExponential(2):p.toFixed(4)); }
+function testText(tr){
+  if(tr.method==="MW") return `Mann–Whitney U = ${fmt(tr.stat,1)}, p = ${fmtP(tr.p)}${tr.exact?" (exact)":""}`;
+  if(tr.method==="KW") return `Kruskal–Wallis H = ${fmt(tr.stat,2)}, df = ${tr.df}, p = ${fmtP(tr.p)}`;
+  return "Only one group here, so there is nothing to compare.";
+}
+function statWithinVars(exclude){ const mv=metaVars(); return (S.statWithin||[]).filter(v=>v!==exclude && mv.includes(v)); }
+function blockKey(s,vars){ return vars.map(v=>(S.meta[s]||{})[v]||"(blank)").join(" · "); }
+function toggleStatWithin(v,rerender){ S.statWithin=S.statWithin||[]; const i=S.statWithin.indexOf(v); if(i>=0)S.statWithin.splice(i,1); else S.statWithin.push(v); S.gOrder=[]; rerender(); touchAutosave(); }
+function runStats(){
+  const {res,goi}=computeExpression();
+  const gv=S.statGroup, within=statWithinVars(gv);
+  const out=[];
+  for(const g of goi){
+    const blocks={}, order=[];
+    for(const r of res){
+      const val=r[g+"__ndct"]; if(!isNum(val)) continue;
+      const bk=within.length? blockKey(r.sample,within) : "";
+      if(!blocks[bk]){ blocks[bk]={groups:{},ndFlags:{},ndn:{}}; order.push(bk); }
+      const B=blocks[bk], grp=(S.meta[r.sample]||{})[gv]||"(blank)";
+      (B.groups[grp] ||= []).push(val); (B.ndFlags[grp] ||= []).push(!!r[g+"__nd"]); B.ndn[grp]=(B.ndn[grp]||0)+(r[g+"__nd"]?1:0);
+    }
+    const bl=order.map(bk=>{ const B=blocks[bk]; const tr=testGroups(B.groups);
+      const gexpr=Object.fromEntries(tr.names.map(n=>[n,mean(B.groups[n].map(v=>Math.pow(2,v)))]));
+      return {block:bk,...tr,groups:B.groups,ndFlags:B.ndFlags,ndn:B.ndn,gexpr}; });
+    out.push({gene:g,within,blocks:bl});
+  }
+  return out;
+}
+
+/* ---------- fold change vs control ---------- */
+/* background mode: which WT samples act as calibrator */
+function fcCalSettings(){
+  const ss=analysisSamples();
+  const conds=uniq(ss.map(s=>(S.meta[s]||{}).condition||"").filter(Boolean));
+  const inocs=uniq(ss.map(s=>(S.meta[s]||{}).inoculation||"").filter(Boolean));
+  let cond=S.fcCalCond; if(cond!=="__same" && !conds.includes(cond)) cond=conds[0]||"__same";
+  let inoc=S.fcCalInoc;
+  if(inoc!=="__any" && !inocs.includes(inoc)){
+    if(inocs.length>1){ const cnt={}; ss.forEach(s=>{const v=(S.meta[s]||{}).inoculation||""; if(v)cnt[v]=(cnt[v]||0)+1;}); inoc=inocs.slice().sort((a,b)=>cnt[b]-cnt[a])[0]; }
+    else inoc="__any";
+  }
+  return {cond,inoc,conds,inocs};
+}
+function runFoldChange(){
+  const {res,goi}=computeExpression();
+  const meta=s=>S.meta[s]||{};
+  const bgMode = S.fcMode==="background";
+  let keyOf, isCal, labelOf;
+  if(bgMode){
+    const {cond,inoc}=fcCalSettings();
+    keyOf=r=>{const m=meta(r.sample); if(!m.background||!refFor(m.background)) return null; return m.background+"|"+(cond==="__same"?(m.condition||""):cond);};
+    isCal=r=>{const m=meta(r.sample); if(!m.background||m.genotype!==refFor(m.background)) return false;
+      if(inoc!=="__any" && (m.inoculation||"")!==inoc) return false;
+      if(cond!=="__same" && (m.condition||"")!==cond) return false; return true;};
+    labelOf=k=>{ if(k==null) return ""; const i=k.indexOf("|"), b=k.slice(0,i), c=k.slice(i+1); return `${refFor(b)}${c?" "+c:""}${inoc!=="__any"?" "+inoc:""}`; };
+  } else {
+    const gv=S.fcGroup, ctrl=S.fcControl, wv=S.fcWithin;
+    keyOf=r=> wv? (meta(r.sample)[wv]||"(blank)") : "";
+    isCal=r=> meta(r.sample)[gv]===ctrl;
+    labelOf=k=> `${ctrl}${k?" ("+k+")":""}`;
+  }
+  const controlMean={}; // gene -> calibrator key -> mean −ΔCt
+  const ctrlFloor={};   // gene -> calibrator key -> [n at floor, n]
+  const calN={};        // calibrator key -> number of calibrator samples (any gene)
+  for(const g of goi){
+    controlMean[g]={}; ctrlFloor[g]={};
+    const byKey={};
+    for(const r of res){
+      if(!isCal(r)) continue;
+      const k=keyOf(r); if(k==null) continue;
+      if(!isNum(r[g+"__ndct"])) continue;
+      (byKey[k] ||= []).push(r[g+"__ndct"]);
+      const cf=(ctrlFloor[g][k] ||= [0,0]); cf[1]++; if(r[g+"__nd"]) cf[0]++;
+    }
+    for(const k in byKey){ controlMean[g][k]=mean(byKey[k]); calN[k]=Math.max(calN[k]||0,byKey[k].length); }
+  }
+  const rows=res.map(r=>{
+    const k=keyOf(r);
+    const o={sample:r.sample, group: bgMode? (meta(r.sample).genotype||"") : (meta(r.sample)[S.fcGroup]||""),
+             block: bgMode? labelOf(k) : k, calKey:k};
+    for(const g of goi){
+      const nd=r[g+"__ndct"], cm=k==null?null:controlMean[g][k];
+      if(isNum(nd)&&isNum(cm)){o[g+"__rel"]=nd-cm;o[g+"__fc"]=Math.pow(2,nd-cm);}
+      else {o[g+"__rel"]=null;o[g+"__fc"]=null;}
+      o[g+"__nd"]=r[g+"__nd"]||"";
+    }
+    return o;
+  });
+  return {rows, goi, controlMean, ctrlFloor, labelOf, calN, bgMode};
+}
+
+/* ---------- CSV export ---------- */
+function downloadCSV(filename, rows){
+  const csv=rows.map(r=>r.map(c=>{const s=(c==null?"":String(c));return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}).join(",")).join("\n");
+  const blob=new Blob([csv],{type:"text/csv"});const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url);
+}
+
+
+/* ============================================================
+   PART 2 — UI rendering & navigation
+   ============================================================ */
+
+/* ---------- step chrome ---------- */
+function renderSteps(){
+  const ul=$("#steps"); ul.innerHTML="";
+  STEP_NAMES.forEach((nm,i)=>{
+    const li=document.createElement("li");
+    li.className="step"+(i===STEP?" active":"")+(i<STEP?" done":"")+(i>maxReachable()?" locked":"");
+    li.innerHTML=`<span class="dot">${i<STEP?"✓":i+1}</span><span>${nm}</span>`;
+    li.onclick=()=>{ if(i<=maxReachable()){STEP=i;render();} };
+    ul.appendChild(li);
+  });
+}
+function maxReachable(){
+  // unlock progressively
+  let m=0;
+  if(S.plates.length) m=1;
+  if(S.plates.length && S.primers.length && S.housekeeping.length && sampleList().length) m=2;
+  if(m>=2) m=3;
+  if(m>=3) m=4;
+  if(m>=4) m=5;
+  if(m>=5) m=6;
+  if(m>=6) m=7;
+  return m;
+}
+function go(d){ const t=STEP+d; if(t<0)return; if(t>maxReachable())return; STEP=t; render(); window.scrollTo(0,0); }
+function setFoot(){
+  const parts=[];
+  if(S.experiment) parts.push(S.experiment);
+  if(S.plates.length) parts.push(S.plates.length+" plate"+(S.plates.length>1?"s":""));
+  if(S.primers.length) parts.push(S.primers.length+" primers");
+  const nSamp=sampleList().length; if(nSamp) parts.push(nSamp+" samples");
+  if(S.excluded.size) parts.push(S.excluded.size+" wells excluded");
+  const nDrop=(S.dropSamples||[]).filter(s=>sampleList().includes(s)).length; if(nDrop) parts.push(nDrop+" sample"+(nDrop>1?"s":"")+" left out");
+  if(S.ndFloor) parts.push("non-detects set to "+fmtFloor());
+  $("#footstatus").textContent = parts.length? parts.join("  ·  ") : "No data loaded";
+  $("#backBtn").disabled = STEP===0;
+  $("#nextBtn").disabled = STEP>=maxReachable();
+  $("#nextBtn").textContent = STEP>=STEP_NAMES.length-1 ? "Done" : "Next";
+}
+function render(){
+  if(S._view==="dashboard"){
+    $("#steps").innerHTML=""; $("#railActions").classList.add("hidden"); $("#footbar").classList.add("hidden");
+    pageDashboard(); return;
+  }
+  $("#railActions").classList.remove("hidden"); $("#footbar").classList.remove("hidden");
+  renderSteps(); PAGES[STEP](); setFoot();
+  if($("#saveStatus")) $("#saveStatus").textContent = S._projName? "Project: "+S._projName : "Unsaved — hit Save project";
+  touchAutosave();
+}
+
+/* ---------- Step 0: Setup ---------- */
+function pageSetup(){
+  const m=$("#main");
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 1</div><h2>Set up the run</h2>
+    <p>Name the experiment and drop in your raw CFX Maestro export(s). One file per plate — add several if your samples span more than one plate.</p></div>
+  <div class="card">
+    <div class="field" style="max-width:420px">
+      <label>Experiment name <span class="note">used in file names</span></label>
+      <input type="text" id="expName" value="${S.experiment}" placeholder="e.g. SR_pho2_myc">
+    </div>
+  </div>
+  <div class="card">
+    <h3>Plate files</h3>
+    <div class="hint">The raw CFX export with its header rows is fine — the tool finds the Well / Cq / Melt table itself.</div>
+    <div class="drop" id="drop"><strong>Drop CFX file(s) here</strong> or click to browse<br><span class="small muted">.csv or .txt exported from CFX Maestro</span></div>
+    <input type="file" id="fileInput" multiple accept=".csv,.txt,.tsv" class="hidden">
+    <div id="plateList" style="margin-top:14px"></div>
+  </div>`;
+  $("#expName").oninput=e=>{S.experiment=e.target.value;setFoot();};
+  const drop=$("#drop"), fi=$("#fileInput");
+  drop.onclick=()=>fi.click();
+  drop.ondragover=e=>{e.preventDefault();drop.classList.add("over");};
+  drop.ondragleave=()=>drop.classList.remove("over");
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");handleFiles(e.dataTransfer.files);};
+  fi.onchange=e=>handleFiles(e.target.files);
+  renderPlateList();
+}
+function handleFiles(files){
+  [...files].forEach(f=>{
+    const rd=new FileReader();
+    rd.onload=()=>{
+      try{ const wells=parseCFX(rd.result);
+        addPlate(f.name.replace(/\.(csv|txt|tsv)$/i,""), wells);
+      }catch(err){ alert("Couldn't read "+f.name+":\n"+err.message); }
+    };
+    rd.readAsText(f);
+  });
+}
+function addPlate(name, wells){
+  const maxRow=Math.max(...wells.map(w=>w.row.charCodeAt(0)-64));
+  const maxCol=Math.max(...wells.map(w=>w.col));
+  S.rowsN=Math.max(S.rowsN, maxRow<=8&&maxCol<=12?8:16);
+  S.cols=maxCol<=12?12:24;
+  const plate={name, wells, rowSample:{}};
+  const hasFileLayout = wells.some(w=>w.fTarget) && wells.some(w=>w.fSample);
+  if(S.plates.length===0) S.layoutMode = hasFileLayout ? "file" : "grid";
+  S.plates.push(plate);
+  if(S.layoutMode==="file") refreshPrimerList();
+  render();
+}
+function renderPlateList(){
+  const el=$("#plateList"); if(!el)return;
+  if(!S.plates.length){el.innerHTML=`<div class="small muted">No files yet.</div>`;return;}
+  el.innerHTML=S.plates.map((p,i)=>{
+    const amp=p.wells.filter(w=>isNum(w.cq)).length;
+    return `<div class="tag on" style="cursor:default">📄 ${p.name} — ${p.wells.length} wells, ${amp} amplified
+      <button class="btn small ghost" style="padding:0 4px" onclick="removePlate(${i})">remove</button></div>`;
+  }).join("");
+}
+function removePlate(i){ S.plates.splice(i,1); render(); }
+
+/* ---------- Step 1: Plate layout ---------- */
+function autoPrimers(triplet=3){
+  // if primers list typed, distribute in blocks; else clear
+  S.primerByCol={};
+  render&&0;
+}
+function pagePlate(){
+  const m=$("#main");
+  const cols=S.cols, rows=rowLetters(S.rowsN);
+  const primerInput = (S._primerText!=null)?S._primerText : uniq(Object.values(S.primerByCol)).join(", ");
+  const anyFile = S.plates.some(p=>p.wells.some(w=>w.fTarget)||p.wells.some(w=>w.fSample));
+  const fileMode = S.layoutMode==="file";
+  const mapMode = S.layoutMode==="map";
+  refreshPrimerList();
+  if(S.primers.length && !S.housekeeping.length){
+    const guess=S.primers.filter(p=>/ubi|gapdh|cp2|cyclo|actin|tub|ef1|18s|pp2a/i.test(p));
+    if(guess.length) S.housekeeping=guess.slice(0,3);
+  }
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 2</div><h2>Plate layout</h2>
+    <p>Map each well to a sample and a primer. Tidy grid? Use the row/column shortcuts. Irregular plate? Upload your plate-map spreadsheet and let the tool read it, or read Sample/Target from the file if you labelled the run in CFX. You can always fix odd wells by painting them on the grid.</p></div>
+
+  <div class="card">
+    <h3>Where do sample &amp; primer names come from?</h3>
+    <div class="row" style="gap:10px;margin-top:6px">
+      <label class="tag ${!fileMode&&!mapMode?'on':''}"><input type="radio" name="lmode" ${!fileMode&&!mapMode?'checked':''} onchange="setLayoutMode('grid')"> Lay out here (row = sample, column = primer)</label>
+      <label class="tag ${mapMode?'on':''}"><input type="radio" name="lmode" ${mapMode?'checked':''} onchange="setLayoutMode('map')"> Upload a plate map (CSV)</label>
+      <label class="tag ${fileMode?'on':''}" ${anyFile?'':'style="opacity:.5"'}><input type="radio" name="lmode" ${fileMode?'checked':''} ${anyFile?'':'disabled'} onchange="setLayoutMode('file')"> Read from the file's Sample &amp; Target columns</label>
+    </div>
+    ${fileMode?`<div class="callout info small" style="margin-top:10px">Using the <b>Sample</b> and <b>Target</b> columns from your export. No-template controls are dropped automatically. Fix anything on the grid below.</div>`
+      :mapMode?`<div class="callout info small" style="margin-top:10px">Reading a plate-map grid. Save your Excel layout as <b>CSV</b> so the columns line up, keep the column-number row (1,2,3…) and put primer names in a header row above their columns. Sample names go in the first column of each triplicate.</div>`
+      :(anyFile?`<div class="callout small" style="margin-top:10px">This file already has Sample/Target columns filled in — switch to “Read from the file” for the quickest path.</div>`:``)}
+  </div>
+
+  <div class="card ${mapMode?'':'hidden'}">
+    <h3>Plate map file</h3>
+    <div class="hint">Drop the CSV of your plate layout (rows A–P, columns 1–24, primer header row on top). The tool joins it to your Cq data by well position.</div>
+    <div class="drop" id="mapDrop" style="padding:20px"><strong>Drop plate-map CSV here</strong> or click to browse</div>
+    <input type="file" id="mapFile" accept=".csv,.txt,.tsv" class="hidden">
+    <details style="margin-top:10px"><summary>…or paste the grid</summary>
+      <textarea id="mapPaste" rows="5" placeholder="(header) &#9; UbiQ &#9;&#9;&#9; GAPDH …&#10; &#9;1&#9;2&#9;3&#9;4…&#10;A&#9;cNM2512-1&#9;&#9;&#9;cNM2512-1…" style="margin-top:8px"></textarea>
+      <div class="btnrow"><button class="btn small primary" onclick="readMapPaste()">Read pasted map</button></div>
+    </details>
+    <div id="mapMsg" class="small" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card ${(fileMode||mapMode)?'hidden':''}">
+    <h3>Primers by column</h3>
+    <div class="hint">List your primers left-to-right in plate order. “Reps / primer” is how many columns each spans — they don't have to be equal: fill with the common value, then fix individual columns below or paint on the grid.</div>
+    <div class="row">
+      <div class="field" style="flex:1;min-width:320px">
+        <label>Primer order</label>
+        <input type="text" id="primerText" value="${primerInput.replace(/"/g,'&quot;')}" placeholder="UbiQ, GAPDH, CP2, IPS1, PHO2, RiEF1a, AM3">
+      </div>
+      <div class="field" style="width:110px">
+        <label>Reps / primer</label>
+        <input type="number" id="repN" min="1" max="12" value="${S._repN||3}">
+      </div>
+      <button class="btn" onclick="applyPrimers()">Fill columns</button>
+    </div>
+    <div id="colTable"></div>
+  </div>
+
+  <div class="card">
+    <h3>Housekeeping (reference) genes</h3>
+    <div class="hint">Expression is normalised to the geometric mean of these. Tick the ones to use — untick one (e.g. a bad CP2) to drop it from the geomean.</div>
+    <div id="hkTags"></div>
+  </div>
+
+  <div class="card ${(fileMode||mapMode)?'hidden':''}">
+    <h3>Samples by row</h3>
+    <div class="hint">Each plate row is one cDNA sample. Fill sequentially, or paste a list (one per line), then edit. Mark any water/no-template rows to leave them out. For samples that don't follow the row pattern, paint them on the grid below.</div>
+    <div id="sampleAssign"></div>
+  </div>
+
+  <div class="card">
+    <h3>Grid — check &amp; paint</h3>
+    <div class="hint">Sample (top) and primer (bottom) for every well, coloured by Cq. To fix irregular wells: type a sample and/or primer to paint, then <b>click a well</b> to apply, <b>click a row/column header</b> to fill it, or <b>Shift-click</b> a second well to fill the rectangle. Painted wells show a dot.</div>
+    <div id="platePreview"></div>
+  </div>`;
+
+  if(!fileMode&&!mapMode){
+    $("#primerText").oninput=e=>{S._primerText=e.target.value;};
+    $("#repN").oninput=e=>{S._repN=parseInt(e.target.value)||3;};
+    renderColTable(); renderSampleAssign();
+  }
+  if(mapMode){
+    const md=$("#mapDrop"), mf=$("#mapFile");
+    md.onclick=()=>mf.click();
+    md.ondragover=e=>{e.preventDefault();md.classList.add("over");};
+    md.ondragleave=()=>md.classList.remove("over");
+    md.ondrop=e=>{e.preventDefault();md.classList.remove("over");handleMapFile(e.dataTransfer.files[0]);};
+    mf.onchange=e=>handleMapFile(e.target.files[0]);
+  }
+  renderHKTags(); renderPreview();
+}
+function setLayoutMode(mode){ S.layoutMode=mode; refreshPrimerList(); render(); }
+function handleMapFile(f){ if(!f)return; const rd=new FileReader(); rd.onload=()=>ingestMap(rd.result); rd.readAsText(f); }
+function readMapPaste(){ const t=($("#mapPaste")||{}).value||""; ingestMap(t); }
+function ingestMap(text){
+  const msg=$("#mapMsg");
+  try{
+    const out=parsePlateMap(text);
+    S.mapAssign=out.assign; S.layoutMode="map";
+    S.housekeeping=[];
+    refreshPrimerList();
+    const guess=S.primers.filter(p=>/ubi|gapdh|cp2|cyclo|actin|tub|ef1|18s|pp2a/i.test(p));
+    S.housekeeping = guess.length? guess.slice(0,3): [];
+    if(msg) msg.innerHTML=`<span style="color:var(--moss)">✓ Read ${out.samples.length} samples and ${out.primers.length} primers (${Object.keys(out.assign).length} wells). Check the grid below.</span>`;
+    render();
+  }catch(err){ if(msg) msg.innerHTML=`<span style="color:var(--red)">Couldn't read the map: ${err.message}</span>`; else alert(err.message); }
+}
+function applyPrimers(){
+  const list=($("#primerText").value||"").split(",").map(s=>s.trim()).filter(Boolean);
+  const rep=parseInt($("#repN").value)||3;
+  S.primerByCol={};
+  let col=1;
+  for(const p of list){ for(let k=0;k<rep && col<=S.cols;k++){S.primerByCol[col]=p;col++;} }
+  S._primerText=null;
+  refreshPrimerList();
+  if(!S.housekeeping.length){ // sensible default: first up-to-3 that look like housekeeping
+    const guess=S.primers.filter(p=>/ubi|gapdh|cp2|cyclo|actin|tub/i.test(p));
+    S.housekeeping = guess.length? guess.slice(0,3): S.primers.slice(0,3);
+  }
+  render();
+}
+function renderColTable(){
+  const el=$("#colTable"); if(!el)return;
+  if(!Object.keys(S.primerByCol).length){el.innerHTML=`<div class="small muted" style="margin-top:8px">No columns assigned yet.</div>`;return;}
+  let html=`<div style="overflow:auto;margin-top:12px"><table style="width:auto"><tr>`;
+  for(let c=1;c<=S.cols;c++)html+=`<th class="num">${c}</th>`;
+  html+=`</tr><tr>`;
+  for(let c=1;c<=S.cols;c++)html+=`<td><input type="text" value="${(S.primerByCol[c]||'').replace(/"/g,'&quot;')}" style="width:64px;padding:4px 6px" data-col="${c}" oninput="editCol(${c},this.value)"></td>`;
+  html+=`</tr></table></div>`;
+  el.innerHTML=html;
+}
+function editCol(c,v){ v=v.trim(); if(v)S.primerByCol[c]=v; else delete S.primerByCol[c]; refreshPrimerList(); renderHKTags(); renderPreview(); setFoot(); }
+function renderHKTags(){
+  const el=$("#hkTags"); if(!el)return;
+  if(!S.primers.length){el.innerHTML=`<div class="small muted">Assign primers first.</div>`;return;}
+  el.innerHTML=S.primers.map(p=>{
+    const on=S.housekeeping.includes(p);
+    return `<label class="tag ${on?'on':''}"><input type="checkbox" ${on?'checked':''} onchange="toggleHK('${p.replace(/'/g,"\\'")}')"> ${p}</label>`;
+  }).join("");
+}
+function toggleHK(p){ const i=S.housekeeping.indexOf(p); if(i>=0)S.housekeeping.splice(i,1); else S.housekeeping.push(p); renderPreview(); setFoot(); }
+function renderSampleAssign(){
+  const el=$("#sampleAssign"); if(!el)return;
+  const rows=rowLetters(S.rowsN);
+  let html=`<div class="row" style="margin-bottom:12px">
+     <div class="field" style="width:150px"><label>Prefix</label><input type="text" id="sPrefix" value="${S._sPrefix||''}" placeholder="NM_c2607-"></div>
+     <div class="field" style="width:90px"><label>Start #</label><input type="number" id="sStart" value="${S._sStart||1}"></div>
+     <button class="btn" onclick="fillSamples()">Fill down</button>
+     <span class="small muted">or paste a list per plate below</span>
+  </div>`;
+  for(let pi=0;pi<S.plates.length;pi++){
+    const plate=S.plates[pi];
+    html+=`<details ${S.plates.length===1?'open':''}><summary>${plate.name}</summary>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:10px 0">`;
+    for(const r of rows){
+      const ntc=S.ntcRows.includes(r);
+      html+=`<div style="display:flex;align-items:center;gap:6px">
+        <span class="mono" style="width:16px;color:var(--ink-faint)">${r}</span>
+        <input type="text" value="${(plate.rowSample[r]||'').replace(/"/g,'&quot;')}" ${ntc?'disabled':''} style="flex:1;padding:5px 7px" oninput="editSample(${pi},'${r}',this.value)">
+        <label class="small" style="display:flex;gap:3px;align-items:center;color:var(--ink-faint)" title="no-template / water"><input type="checkbox" ${ntc?'checked':''} onchange="toggleNTC('${r}')">NTC</label>
+      </div>`;
+    }
+    html+=`</div><div class="field" style="max-width:520px"><label class="small">Paste list for ${plate.name} (one sample per row A→${rows[rows.length-1]})</label>
+       <textarea rows="3" placeholder="one per line" oninput="pasteSamples(${pi},this.value)"></textarea></div></details>`;
+  }
+  el.innerHTML=html;
+}
+function fillSamples(){
+  const pre=$("#sPrefix").value; const start=parseInt($("#sStart").value)||1;
+  S._sPrefix=pre; S._sStart=start;
+  let n=start;
+  for(const plate of S.plates){ for(const r of rowLetters(S.rowsN)){ if(S.ntcRows.includes(r)){continue;} plate.rowSample[r]=pre+(n++);} }
+  render();
+}
+function editSample(pi,r,v){ S.plates[pi].rowSample[r]=v.trim(); renderPreview(); setFoot(); }
+function pasteSamples(pi,text){
+  const lines=text.split("\n").map(s=>s.trim());
+  const rows=rowLetters(S.rowsN);
+  lines.forEach((v,i)=>{ if(i<rows.length && !S.ntcRows.includes(rows[i]) && v) S.plates[pi].rowSample[rows[i]]=v; });
+  renderPreview(); setFoot();
+}
+function toggleNTC(r){ const i=S.ntcRows.indexOf(r); if(i>=0)S.ntcRows.splice(i,1); else S.ntcRows.push(r); render(); }
+function cqColor(cq){
+  if(!isNum(cq))return {bg:"var(--line-soft)",fg:"var(--ink-faint)"};
+  // 18 (bright) -> 34 (dim)
+  const t=Math.max(0,Math.min(1,(cq-18)/16));
+  const g=Math.round(107+t*90), r=Math.round(47+t*150), b=Math.round(87+t*40);
+  return {bg:`rgb(${r},${g},${b})`, fg: t<0.6?"#fff":"#3a2a12"};
+}
+function renderPreview(){
+  const el=$("#platePreview"); if(!el)return;
+  const pi=S._prevPlate||0;
+  const plate=S.plates[pi]||S.plates[0];
+  if(!plate){el.innerHTML="";return;}
+  const rows=rowLetters(S.rowsN), cols=S.cols;
+  const sampleOpts=uniq(sampleList()).map(s=>`<option value="${s.replace(/"/g,'&quot;')}">`).join("");
+  const primerOpts=uniq(S.primers).map(p=>`<option value="${p.replace(/"/g,'&quot;')}">`).join("");
+  let toolbar=`<div class="row" style="align-items:flex-end;gap:10px;margin-bottom:10px">
+    ${S.plates.length>1?`<div class="field" style="width:180px"><label class="small">Plate</label><select onchange="S._prevPlate=this.selectedIndex;S._anchor=null;renderPreview()">${S.plates.map((p,i)=>`<option ${i===pi?'selected':''}>${p.name}</option>`).join("")}</select></div>`:""}
+    <div class="field" style="width:150px;margin-bottom:0"><label class="small">Paint sample</label><input list="paintSampleDL" id="paintSample" value="${(S._paintSample||'').replace(/"/g,'&quot;')}" placeholder="leave blank = keep"></div>
+    <div class="field" style="width:150px;margin-bottom:0"><label class="small">Paint primer</label><input list="paintPrimerDL" id="paintPrimer" value="${(S._paintPrimer||'').replace(/"/g,'&quot;')}" placeholder="leave blank = keep"></div>
+    <button class="btn small" onclick="resetOverrides(${pi})">Clear painted wells</button>
+    <datalist id="paintSampleDL">${sampleOpts}</datalist><datalist id="paintPrimerDL">${primerOpts}</datalist>
+  </div>`;
+  const cqMap={}; plate.wells.forEach(w=>cqMap[w.well]=w);
+  let g=`<div class="grid-plate" style="grid-template-columns:22px repeat(${cols},1fr);margin-top:2px">`;
+  g+=`<div></div>`;
+  for(let c=1;c<=cols;c++)g+=`<div onclick="paintCol(${pi},${c})" title="fill column ${c}" style="text-align:center;color:var(--ink-faint);font-weight:600;cursor:pointer">${c}</div>`;
+  for(const r of rows){
+    g+=`<div onclick="paintRow(${pi},'${r}')" title="fill row ${r}" style="color:var(--ink-faint);font-weight:600;align-self:center;cursor:pointer">${r}</div>`;
+    for(let c=1;c<=cols;c++){
+      const well=r+String(c).padStart(2,"0");
+      const w=cqMap[well];
+      const primer=w?effPrimer(plate,w):null;
+      const sample=w?effSample(plate,w):null;
+      const isNTC = w && S.dropNTC && (NTC_RE.test((w.content||"").trim())||(sample&&NTC_RE.test(sample.trim())));
+      const ov = S.override[plate.name+"|"+well];
+      const col=cqColor(w?w.cq:null);
+      const disp = isNTC?"NTC":(sample? (sample.length>7?sample.slice(-6):sample):"·");
+      const bord = ov? "box-shadow:inset 0 0 0 1.5px #1b2430;" : "";
+      g+=`<div class="wellcell${w&&isNum(w.cq)?'':' empty'}" onclick="paintWell(${pi},'${well}',event.shiftKey)" title="${well} · ${sample||'—'} · ${primer||'—'} · Cq ${w&&isNum(w.cq)?w.cq.toFixed(2):'none'}${ov?' · painted':''}${isNTC?' · NTC (dropped)':''}" style="background:${col.bg};color:${col.fg};cursor:pointer;${bord}">
+            <div class="s">${disp}</div><div class="p" style="color:${col.fg};opacity:.85">${primer?primer.slice(0,5):''}</div>${ov?`<div style="position:relative"><div style="position:absolute;right:1px;top:-14px;width:4px;height:4px;border-radius:50%;background:#1b2430"></div></div>`:''}</div>`;
+    }
+  }
+  g+=`</div>`;
+  const nSamp=sampleList().length, nPrim=S.primers.length, nGoi=goiList().length;
+  const summary=`<div class="small muted" style="margin-top:10px">${nSamp} samples · ${nPrim} primers (${S.housekeeping.length} housekeeping, ${nGoi} of interest)${Object.keys(S.override).length?` · ${Object.keys(S.override).length} painted wells`:''}</div>`;
+  el.innerHTML=toolbar+g+summary;
+}
+function readPaint(){
+  const ps=($("#paintSample")||{}).value; const pp=($("#paintPrimer")||{}).value;
+  if(ps!=null)S._paintSample=ps.trim(); if(pp!=null)S._paintPrimer=pp.trim();
+  return {ps:S._paintSample||"", pp:S._paintPrimer||""};
+}
+function applyPaintTo(pi, wellNames){
+  const {ps,pp}=readPaint();
+  if(!ps&&!pp){ setFoot(); return; }
+  const plate=S.plates[pi];
+  for(const wl of wellNames){ const key=plate.name+"|"+wl; const o=Object.assign({},S.override[key]); if(ps)o.sample=ps; if(pp)o.primer=pp; S.override[key]=o; }
+  refreshPrimerList(); renderPreview(); setFoot();
+}
+function paintWell(pi,well,shift){
+  let wells=[well];
+  if(shift && S._anchor && S._anchorPlate===pi){
+    const a=S._anchor, b=well;
+    const r0=Math.min(a.charCodeAt(0),b.charCodeAt(0)), r1=Math.max(a.charCodeAt(0),b.charCodeAt(0));
+    const c0=Math.min(+a.slice(1),+b.slice(1)), c1=Math.max(+a.slice(1),+b.slice(1));
+    wells=[]; for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)wells.push(String.fromCharCode(r)+String(c).padStart(2,"0"));
+  }
+  applyPaintTo(pi,wells); S._anchor=well; S._anchorPlate=pi;
+}
+function paintRow(pi,r){ const w=[]; for(let c=1;c<=S.cols;c++)w.push(r+String(c).padStart(2,"0")); applyPaintTo(pi,w); }
+function paintCol(pi,c){ const w=rowLetters(S.rowsN).map(r=>r+String(c).padStart(2,"0")); applyPaintTo(pi,w); }
+function resetOverrides(pi){ const plate=S.plates[pi]; for(const k of Object.keys(S.override)){ if(k.startsWith(plate.name+"|")) delete S.override[k]; } refreshPrimerList(); renderPreview(); setFoot(); }
+
+/* ---------- Step 2: Sample info (metadata) ---------- */
+function pageMeta(){
+  const m=$("#main");
+  const samples=sampleList();
+  for(const s of samples){ S.meta[s] ||= {name:"",genotype:"",condition:"",inoculation:""}; }
+  guessBackgrounds(); syncBg();
+  const nDropped=samples.filter(isDropped).length;
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 3</div><h2>Sample information</h2>
+    <p>What each cDNA is. Genotype, condition and inoculation become the groups you can compare and normalise against. Leave blank any you don't use.</p></div>
+  <div class="card">
+    <details>
+      <summary>Paste a table from Excel</summary>
+      <div class="hint" style="margin-top:10px">Copy cells straight from Excel (including the header row) and paste below. The tool matches columns by name — <span class="mono">cDNA</span>, <span class="mono">Sample</span>/name, <span class="mono">Genotype</span>, <span class="mono">Condition</span>/treatment, <span class="mono">Inoculation</span> — and matches rows by cDNA if that column is present, otherwise top-to-bottom in the order below. Your typed entries stay unless the pasted table overwrites them.</div>
+      <textarea id="metaPaste" rows="5" placeholder="cDNA&#9;Genotype&#9;Condition&#9;Inoculation&#10;NM_c2607-1&#9;WT&#9;LP&#9;myc&#10;..."></textarea>
+      <div class="btnrow"><button class="btn small primary" onclick="applyMetaPaste()">Apply pasted table</button><span id="pasteMsg" class="small muted"></span></div>
+    </details>
+  </div>
+  <div class="card">
+    <div class="btnrow" style="margin-bottom:12px">
+      <span class="small muted">${samples.length} samples${nDropped?` · <b style="color:var(--amber)">${nDropped} left out of analysis</b>`:""}</span>
+      <button class="btn small" onclick="copyDownMeta()">Copy first row down</button>
+      ${nDropped?`<button class="btn small ghost" onclick="restoreAllSamples()">Include all samples</button>`:""}
+    </div>
+    <div class="hint" style="margin-bottom:10px">Untick <b>Use</b> to leave a sample out of Results, Statistics, Fold change and Graphs, e.g. a mock that shouldn't sit in a genotype group. Its wells stay in the project and in Check &amp; exclude, so you can bring it back at any time.</div>
+    <div class="row" style="align-items:flex-end;gap:8px;margin-bottom:12px">
+      <div class="field" style="width:150px;margin:0"><label>Leave out all where</label>
+        <select id="dropField" onchange="(function(f){const vals=uniq(sampleList().map(s=>(S.meta[s]||{})[f]||'')).filter(Boolean).sort(natCmp);$('#dropValue').innerHTML=vals.map(v=>'<option>'+escapeHTML(v)+'</option>').join('');})(this.value)">
+          ${["inoculation","genotype","condition"].map(f=>`<option value="${f}">${varLabel(f)}</option>`).join("")}</select></div>
+      <div class="field" style="width:170px;margin:0"><label>is</label>
+        <select id="dropValue">${uniq(samples.map(s=>(S.meta[s]||{}).inoculation||"")).filter(Boolean).sort(natCmp).map(v=>`<option>${escapeHTML(v)}</option>`).join("")}</select></div>
+      <button class="btn small" onclick="dropByField()">Leave out</button>
+    </div>
+    <div class="tablewrap">
+    <table><thead><tr><th style="width:40px">Use</th><th>cDNA</th><th>Sample name</th><th>Genotype</th><th>Condition</th><th>Inoculation</th></tr></thead><tbody>
+    ${samples.map(s=>`<tr${isDropped(s)?' class="dropped"':''}>
+      <td><input type="checkbox" ${isDropped(s)?'':'checked'} title="${isDropped(s)?'Left out of analysis — tick to include':'Included — untick to leave out'}" onchange="toggleDropSample('${s.replace(/'/g,"\\'")}')"></td>
+      <td class="mono">${s}</td>
+      <td><input type="text" value="${(S.meta[s].name||'').replace(/"/g,'&quot;')}" style="width:110px;padding:4px 6px" oninput="editMeta('${s}','name',this.value)"></td>
+      <td><input type="text" value="${(S.meta[s].genotype||'').replace(/"/g,'&quot;')}" style="width:110px;padding:4px 6px" oninput="editMeta('${s}','genotype',this.value)"></td>
+      <td><input type="text" value="${(S.meta[s].condition||'').replace(/"/g,'&quot;')}" style="width:140px;padding:4px 6px" oninput="editMeta('${s}','condition',this.value)"></td>
+      <td><input type="text" value="${(S.meta[s].inoculation||'').replace(/"/g,'&quot;')}" style="width:110px;padding:4px 6px" oninput="editMeta('${s}','inoculation',this.value)"></td>
+    </tr>`).join("")}
+    </tbody></table></div>
+  </div>
+  ${bgCard()}`;
+}
+function bgCard(){
+  const gs=allGenotypes(); if(!gs.length) return "";
+  const opts=uniq([...bgList(), ...gs.filter(g=>WT_RE.test(g)).map(g=>(g.match(WT_RE)[2]||"").trim()).filter(Boolean)]);
+  const missing=gs.filter(g=>!(S.bgMap||{})[g]);
+  const nOf=g=>sampleList().filter(s=>(S.meta[s]||{}).genotype===g).length;
+  return `<div class="card">
+    <h3>Genetic background</h3>
+    <div class="hint">The cultivar each genotype is in. Fold change can then compare every line with the wild type of its own background, and statistics can be run separately within each background.</div>
+    <table style="width:auto"><thead><tr><th>Genotype</th><th>Background</th><th class="num">Samples</th></tr></thead><tbody>
+      ${gs.map(g=>{const b=(S.bgMap||{})[g]||""; const ge=g.replace(/\\/g,"\\\\").replace(/'/g,"\\'"); return `<tr><td>${escapeHTML(g)}</td><td>
+        <select onchange="setBg('${ge}',this.value)" style="padding:4px 6px;min-width:150px">
+          <option value="" ${!b?'selected':''}>— choose —</option>
+          ${uniq([...opts,b].filter(Boolean)).map(o=>`<option value="${escapeHTML(o)}" ${o===b?'selected':''}>${escapeHTML(o)}</option>`).join("")}
+          <option value="__new">New background…</option>
+        </select></td><td class="num">${nOf(g)}</td></tr>`;}).join("")}
+    </tbody></table>
+    ${missing.length?`<div class="small" style="margin-top:10px;color:var(--amber)">${missing.length} genotype${missing.length>1?"s have":" has"} no background yet: ${missing.map(escapeHTML).join(", ")}.</div>`:`<div class="small muted" style="margin-top:10px">${bgList().length} background${bgList().length===1?"":"s"}: ${bgList().map(b=>`${escapeHTML(b)} (wild type: ${escapeHTML(refFor(b)||"not set")})`).join("; ")}.</div>`}
+  </div>`;
+}
+function editMeta(s,f,v){ (S.meta[s] ||= {})[f]=v; }
+function applyMetaPaste(){
+  const text=($("#metaPaste").value||"").replace(/\r/g,"").trim();
+  const msg=$("#pasteMsg");
+  if(!text){msg.textContent="Nothing to paste.";return;}
+  const lines=text.split("\n").filter(l=>l.trim());
+  const delim = lines[0].includes("\t")?"\t":(lines[0].includes(",")?",":"\t");
+  const rows=lines.map(l=>l.split(delim).map(c=>c.trim()));
+  const header=rows[0].map(h=>h.toLowerCase());
+  // map each column to a field
+  const colField=header.map(h=>{
+    if(/cdna|c-?dna|^id$/.test(h)) return "cdna";
+    if(/genotype|geno|line/.test(h)) return "genotype";
+    if(/condition|treatment|nutrient|nut|phosphate|^p$/.test(h)) return "condition";
+    if(/inoculation|inoc|myc|coloni/.test(h)) return "inoculation";
+    if(/sample.?name|^name$|^sample$/.test(h)) return "name";
+    return null;
+  });
+  const hasHeader = colField.some(Boolean);
+  const dataRows = hasHeader? rows.slice(1): rows;
+  const samples=sampleList();
+  const cdnaCol = colField.indexOf("cdna");
+  let matched=0, unmatched=[];
+  dataRows.forEach((r,i)=>{
+    let sid;
+    if(cdnaCol>=0){ sid = r[cdnaCol]; if(!samples.includes(sid)){ if(r.join("").trim())unmatched.push(sid||"(row "+(i+1)+")"); return; } }
+    else { sid = samples[i]; if(!sid) return; }
+    S.meta[sid] ||= {name:"",genotype:"",condition:"",inoculation:""};
+    colField.forEach((f,ci)=>{ if(f&&f!=="cdna"&&r[ci]!=null&&r[ci]!=="") S.meta[sid][f]=r[ci]; });
+    // if no header could be mapped, assume order: [cdna?] name genotype condition inoculation — best effort
+    matched++;
+  });
+  if(!hasHeader){
+    msg.textContent="No column names recognised — paste with a header row (cDNA, Genotype, Condition, Inoculation).";
+    return;
+  }
+  msg.textContent=`Matched ${matched} sample${matched!==1?"s":""}` + (unmatched.length?` · ${unmatched.length} unmatched (${unmatched.slice(0,3).join(", ")}${unmatched.length>3?"…":""})`:"");
+  render();
+  setTimeout(()=>{const mm=$("#pasteMsg"); if(mm)mm.textContent=`Matched ${matched} sample${matched!==1?"s":""}`+(unmatched.length?` · ${unmatched.length} unmatched`:"");},0);
+}
+function copyDownMeta(){
+  const samples=sampleList(); if(!samples.length)return;
+  const first=S.meta[samples[0]];
+  for(const s of samples){ S.meta[s]={...first}; S.meta[s].name=S.meta[s].name; }
+  // keep names per-sample blank-safe: only copy the categorical fields
+  for(let i=1;i<samples.length;i++){ const s=samples[i]; S.meta[s]={name:S.meta[s].name||"",genotype:first.genotype,condition:first.condition,inoculation:first.inoculation}; }
+  render();
+}
+
+/* ---------- Step 3: Check & exclude ---------- */
+function pageQC(){
+  const m=$("#main");
+  const flags=qcGroups();
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 4</div><h2>Check &amp; exclude wells</h2>
+    <p>The tool flags triplicates whose Cq spread is over the threshold, melt temperatures that don't match their triplet, and wells that didn't amplify. You decide what to drop — nothing is removed automatically.</p></div>
+  <div class="card">
+    <div class="row">
+      <div class="field" style="width:150px"><label>Ct spread threshold <span class="note">cycles</span></label><input type="number" step="0.1" value="${S.ctThreshold}" oninput="S.ctThreshold=parseFloat(this.value)||0.5;pageQC()"></div>
+      <div class="field" style="width:170px"><label>Melt temp tolerance <span class="note">°C from triplet</span></label><input type="number" step="0.5" value="${S.meltTol}" oninput="S.meltTol=parseFloat(this.value)||1;pageQC()"></div>
+      <div class="small muted" style="margin-bottom:14px">${flags.length} groups flagged · ${S.excluded.size} wells excluded</div>
+    </div>
+    ${(()=>{const ce=computeExpression(); if(!ce.nNoWells) return ""; return `<div class="small" style="color:var(--ink-soft)">${ce.nNoWells} sample × gene combination${ce.nNoWells===1?" has":"s have"} no usable wells left. ${ce.floorOn?`They are set to the floor (${fmtFloor()}) in the analysis.`:"They are left out of the analysis."} You can change this on the Results step.</div>`;})()}
+  </div>
+  <div class="card">
+    <h3>Flagged triplicates</h3>
+    <div class="hint">Tick a well to exclude it. A ⚠ marks the replicate that, if dropped, brings the other two within threshold.</div>
+    ${flags.length?`<div class="tablewrap"><table><thead><tr><th>Sample</th><th>Primer</th><th>Wells (Cq)</th><th class="num">Spread</th><th>Melt</th><th>Flag</th></tr></thead><tbody>
+      ${flags.map(f=>qcRow(f)).join("")}
+    </tbody></table></div>`:`<div class="small muted">Nothing flagged at the current thresholds. 🎉</div>`}
+  </div>
+  <div class="card">
+    <details><summary>Show all wells</summary><div id="allWells" style="margin-top:12px"></div></details>
+  </div>`;
+  renderAllWells();
+}
+function qcRow(f){
+  const wellsHtml=f.wells.map(w=>{
+    const ex=S.excluded.has(w.key);
+    const isOut=f.ctOutlier===w.well;
+    const meltOut=f.meltBad.includes(w.well);
+    const noAmp=w.cq==null;
+    return `<label class="tag ${ex?'':''}" style="margin:2px 4px 2px 0;${ex?'opacity:.5':''}">
+      <input type="checkbox" ${ex?'checked':''} onchange="toggleExclude('${w.key}')">
+      <span class="mono">${w.well}</span>: <span class="mono">${isNum(w.cq)?w.cq.toFixed(2):'—'}</span>
+      ${isOut?'<span class="pill warn">⚠</span>':''}${meltOut?'<span class="pill bad">melt</span>':''}${noAmp?'<span class="pill ntc">no amp</span>':''}
+    </label>`;
+  }).join("");
+  const melts=f.wells.map(w=>isNum(w.melt)?w.melt:'—').join(" / ");
+  const flag=[];
+  if(f.ctFail)flag.push(`<span class="pill warn">spread ${f.range.toFixed(2)}</span>`);
+  if(f.meltBad.length)flag.push(`<span class="pill bad">melt</span>`);
+  if(f.noAmp.length)flag.push(`<span class="pill ntc">${f.noAmp.length} no-amp</span>`);
+  return `<tr class="flagged"><td class="mono">${f.sample}</td><td>${f.primer}</td><td>${wellsHtml}</td>
+    <td class="num">${f.range?f.range.toFixed(2):'—'}</td><td class="mono small">${melts}</td><td>${flag.join(" ")}</td></tr>`;
+}
+function toggleExclude(key){ if(S.excluded.has(key))S.excluded.delete(key); else S.excluded.add(key); pageQC(); setFoot(); }
+function renderAllWells(){
+  const el=$("#allWells"); if(!el)return;
+  const long=buildLong();
+  el.innerHTML=`<div class="tablewrap"><table><thead><tr><th>Plate</th><th>Well</th><th>Sample</th><th>Primer</th><th class="num">Cq</th><th class="num">Melt</th><th>Excl.</th></tr></thead><tbody>
+    ${long.map(r=>`<tr class="${r.excluded?'excluded':''}"><td class="small">${r.plate}</td><td class="mono">${r.well}</td><td class="mono">${r.sample}</td><td>${r.primer}</td>
+      <td class="num">${isNum(r.cq)?r.cq.toFixed(2):'—'}</td><td class="num">${isNum(r.melt)?r.melt.toFixed(0):'—'}</td>
+      <td><input type="checkbox" ${r.excluded?'checked':''} onchange="toggleExcludeAll('${r.key}')"></td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function toggleExcludeAll(key){ if(S.excluded.has(key))S.excluded.delete(key); else S.excluded.add(key); renderAllWells(); setFoot(); }
+
+/* ---------- Step 4: Results ---------- */
+function ndFloorCard(ce, rerender){
+  const {nNoWells,nND,nBelow,ndctFloor,meanRefCt,floorOn}=ce;
+  const F=fmtFloor(), ctEq=round(ndFloorCt(),2);
+  const status = floorOn
+    ? `<b>${nND+nBelow}</b> value${nND+nBelow===1?"":"s"} set to ${F}: ${nND} with no usable wells, ${nBelow} detected but below ${F}. On the −ΔCt scale the floor is <span class="mono">${fmt(ndctFloor,2)}</span> (mean reference Ct ${fmt(meanRefCt,2)}).`
+    : (nNoWells
+      ? `<b>${nNoWells}</b> sample × gene value${nNoWells===1?" is":"s are"} missing because none of the wells are usable. They are left out of statistics, fold change and graphs.`
+      : `Every sample has at least one usable well for every gene, so nothing would change.`);
+  return `<div class="card">
+    <h3>Samples with no amplification</h3>
+    <div class="hint" style="max-width:76ch">When a gene has no usable wells in a sample (nothing amplified, or every well was excluded), that sample is normally left out. Turn this on to give it a small fixed value instead, following Güimil et al. 2005 (PNAS): values are put on the <span class="mono">2^(40−Ct)/10</span> scale after normalising to the reference genes, where ${F} equals Ct ${ctEq}, the detection limit. Non-detects get ${F}, any lower value is raised to ${F}, and logs are taken afterwards. The same point is used for −ΔCt, fold change, statistics and graphs. A failed well in a sample whose other wells amplified stays excluded.</div>
+    <div class="row" style="align-items:center">
+      <label class="tag ${S.ndFloor?'on':''}" style="margin-bottom:0"><input type="checkbox" ${S.ndFloor?'checked':''} onchange="S.ndFloor=this.checked;${rerender}();setFoot();touchAutosave()"> Set non-detects to the floor</label>
+      <div class="field" style="width:120px;margin-bottom:0"><label>Floor value <span class="note">= Ct ${ctEq}</span></label><input type="number" step="0.05" min="0.0001" value="${F}" onchange="setNdFloorVal(this.value);${rerender}();setFoot();touchAutosave()"></div>
+    </div>
+    <div class="small" style="margin-top:10px;color:var(--ink-soft)">${status}</div>
+  </div>`;
+}
+function pageResults(){
+  const m=$("#main");
+  const ce=computeExpression();
+  const {res,goi}=ce;
+  const fl=ce.floorOn;
+  const anyMissingHK=res.some(r=>r.hkMissing&&r.hkMissing.length);
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 5</div><h2>Results</h2>
+    <p>Normalised expression per sample, against the geometric mean of ${S.housekeeping.join(", ")}. Each gene has two values: <span class="mono">−ΔCt</span> (log₂, the value stats run on) and <span class="mono">2^−ΔCt</span> (the linear expression value for plots). These are ΔCt values, so they're on a different scale from a CP2-only log₁₀ spreadsheet — same biology, different ruler.</p></div>
+  ${anyMissingHK?`<div class="callout warn"><b>Heads up:</b> some samples are missing a housekeeping gene, so their geomean uses fewer references. They're marked below.</div>`:""}
+  ${(()=>{const d=sampleList().filter(isDropped); return d.length?`<div class="callout info small"><b>${d.length} sample${d.length>1?"s":""} left out of analysis:</b> ${d.map(s=>`<span class="mono">${s}</span>${(S.meta[s]||{}).name?` (${escapeHTML(S.meta[s].name)})`:""}`).join(", ")}. Change this on the Sample information step.</div>`:"";})()}
+  ${ndFloorCard(ce,"pageResults")}
+  <div class="card">
+    <div class="btnrow" style="margin-bottom:12px">
+      <button class="btn primary small" onclick="exportResults()">Download CSV</button>
+      <button class="btn small" onclick="exportForR()" title="One row per plant per gene; deltadeltaCq uses the Fold change step settings">Download long CSV for R</button>
+      <span class="small muted">${res.length} samples · ${goi.length} genes of interest · each gene shows −ΔCt and 2^−ΔCt${fl?" and 2^(40−Ct)/10":""}</span>
+    </div>
+    ${fl?`<div class="small muted" style="margin:-4px 0 10px">Grey italic values were set to the floor (${fmtFloor()}).</div>`:""}
+    <div class="tablewrap"><table><thead>
+      <tr><th rowspan="2">cDNA</th><th rowspan="2">Sample</th><th rowspan="2">Genotype</th><th rowspan="2">Condition</th><th rowspan="2">Inoculation</th><th class="num" rowspan="2">geomean Ct</th>
+        ${goi.map(g=>`<th class="num" colspan="${fl?3:2}" style="text-align:center;border-bottom:1px solid var(--line)">${g}</th>`).join("")}</tr>
+      <tr>${goi.map(()=>`<th class="num">−ΔCt</th><th class="num">2^−ΔCt</th>${fl?`<th class="num">2^(40−Ct)/10</th>`:""}`).join("")}</tr>
+    </thead><tbody>
+    ${res.map(r=>{const mt=S.meta[r.sample]||{};return `<tr>
+      <td class="mono">${r.sample}</td><td>${mt.name||''}</td><td>${mt.genotype||''}</td><td>${mt.condition||''}</td><td>${mt.inoculation||''}</td>
+      <td class="num">${fmt(r.geoCt,2)}${r.hkMissing&&r.hkMissing.length?` <span class="pill warn">${r.nHK}HK</span>`:''}</td>
+      ${goi.map(g=>{const c=r[g+'__nd']?'num nd':'num'; const tt=r[g+'__nd']==='nd'?' title="No usable wells, set to the floor"':(r[g+'__nd']==='below'?' title="Detected below the floor, raised to the floor"':''); const ex=r[g+'__expr']; return `<td class="${c}"${tt}>${fmt(r[g+'__ndct'])}</td><td class="${c}"${tt}>${isNum(ex)&&ex>0&&ex<0.0001?ex.toExponential(1):fmt(ex,4)}</td>${fl?`<td class="${c}"${tt}>${fmt(r[g+'__paper'],r[g+'__paper']>=100?0:2)}</td>`:""}`;}).join("")}
+    </tr>`}).join("")}
+    </tbody></table></div>
+  </div>`;
+}
+/* text warning when non-detects sit inside the fold-change control group */
+function ctrlFloorWarning(fc, genes){
+  const hits=[];
+  for(const g of genes){ for(const b in (fc.ctrlFloor[g]||{})){ const [k,n]=fc.ctrlFloor[g][b]; if(k) hits.push(`${g} in ${escapeHTML(fc.labelOf(b))}: ${k} of ${n}`); } }
+  if(!hits.length) return "";
+  return `<div class="callout warn small" style="margin-top:8px">Some control samples are at the floor, so they pull the control mean down and raise every fold change for that gene: ${hits.join("; ")}. Consider a calibrator in which the gene is detected (for example the wild type at the condition where it's expressed).</div>`;
+}
+/* long ("tidy") CSV for R: one row per sample × gene */
+function exportForR(){
+  const ce=computeExpression(), fc=runFoldChange();
+  const fcBy=Object.fromEntries(fc.rows.map(r=>[r.sample,r]));
+  const u=v=>{ const s=String(v??"").trim(); return S.rUnderscore? s.replace(/\s+/g,"_") : s; };
+  const num=(v,d)=>isNum(v)? round(v,d) : "NA";
+  const sig=v=>isNum(v)? Number(v.toPrecision(8)) : "NA";
+  const ref="geomean_"+S.housekeeping.join("_");
+  const anyBg=analysisSamples().some(s=>(S.meta[s]||{}).background);
+  const head=["Tissue","Sample_Nb","Genotype","Pi_condition","Inoc","Gene","deltaCq","deltadeltaCq","FC"];
+  if(ce.floorOn) head.push("Expr_2pow40minusCt_div10");
+  head.push("Status","Calibrator","Reference","cDNA"); if(anyBg) head.push("Background");
+  const rows=[head];
+  for(const g of ce.goi){ for(const r of ce.res){
+    const m=S.meta[r.sample]||{}, f=fcBy[r.sample]||{};
+    const nd=r[g+"__nd"], dct=r[g+"__dct"], rel=f[g+"__rel"];
+    const status= nd==="nd"?"not_detected_floor" : nd==="below"?"below_floor" : isNum(dct)?"detected" : r[g+"__nowells"]?"not_detected" : "no_data";
+    const row=[u(S.rTissue), u(m.name||r.sample), u(m.genotype), u(m.condition), u(m.inoculation), g,
+      num(dct,6), isNum(rel)? round(-rel,6) : "NA", sig(f[g+"__fc"])];
+    if(ce.floorOn) row.push(sig(r[g+"__paper"]));
+    row.push(status, isNum(rel)? u(fc.labelOf(f.calKey)) : "NA", ref, r.sample); if(anyBg) row.push(u(m.background));
+    rows.push(row);
+  } }
+  downloadCSV((S.experiment||"qPCR")+"_long_for_R.csv",rows);
+}
+function rExportCard(){
+  return `<div class="card">
+    <h3>Export for R</h3>
+    <div class="hint" style="max-width:76ch">One row per plant per gene, ready for <span class="mono">read.csv()</span> and ggplot (<span class="mono">facet_wrap(~Gene)</span>). Columns: Tissue, Sample_Nb, Genotype, Pi_condition, Inoc, Gene, deltaCq (gene − reference Ct), deltadeltaCq (deltaCq − calibrator mean), FC (2^−deltadeltaCq), then Status, Calibrator, Reference and cDNA. The calibrator follows the settings above. Missing values are written as NA; the Status column says why.</div>
+    <div class="row" style="align-items:flex-end">
+      <div class="field" style="width:160px;margin-bottom:0"><label>Tissue <span class="note">fills the Tissue column</span></label><input type="text" value="${escapeHTML(S.rTissue||"")}" placeholder="e.g. Root" oninput="S.rTissue=this.value"></div>
+      <label class="tag ${S.rUnderscore?'on':''}" style="margin-bottom:0"><input type="checkbox" ${S.rUnderscore?'checked':''} onchange="S.rUnderscore=this.checked;this.parentNode.classList.toggle('on',this.checked)"> Spaces → underscores (WT_TNG67)</label>
+      <button class="btn primary small" onclick="exportForR();touchAutosave()">Download long CSV for R</button>
+    </div>
+  </div>`;
+}
+function ndLabel(v){ return v==="nd"?"not detected (floor)":(v==="below"?"below floor (floor)":"detected"); }
+function exportResults(){
+  const {res,goi,floorOn}=computeExpression();
+  const head=["cDNA","Sample","Genotype","Condition","Inoculation","geomean_Ct","n_HK"];
+  goi.forEach(g=>{head.push(g+"_negDCt",g+"_DCt",g+"_expr_2negDCt"); if(floorOn) head.push(g+"_expr_2pow40minusCt_div10",g+"_status");});
+  const rows=[head];
+  for(const r of res){const mt=S.meta[r.sample]||{};
+    const row=[r.sample,mt.name||"",mt.genotype||"",mt.condition||"",mt.inoculation||"",round(r.geoCt,4),r.nHK];
+    goi.forEach(g=>{row.push(round(r[g+"__ndct"],6),round(r[g+"__dct"],6),round(r[g+"__expr"],10)); if(floorOn) row.push(round(r[g+"__paper"],6), isNum(r[g+"__ndct"])?ndLabel(r[g+"__nd"]):"");});
+    rows.push(row);
+  }
+  downloadCSV((S.experiment||"qPCR")+"_expression.csv",rows);
+}
+
+/* ---------- Step 5: Statistics ---------- */
+function metaVars(){
+  syncBg(); const ss=analysisSamples();
+  const v=["genotype","condition","inoculation"].filter(v=>ss.some(s=>(S.meta[s]||{})[v]));
+  if(uniq(ss.map(s=>(S.meta[s]||{}).background).filter(Boolean)).length>=2) v.splice(1,0,"background");
+  return v;
+}
+const varLabel=v=>v[0].toUpperCase()+v.slice(1);
+function pageStats(){
+  const m=$("#main");
+  const vars=metaVars();
+  if(!vars.includes(S.statGroup)) S.statGroup=vars[0]||"genotype";
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 6</div><h2>Statistics</h2>
+    <p>Tests on <span class="mono">−ΔCt</span> for each gene: Kruskal–Wallis with Dunn's post-hoc for three or more groups, an exact Mann–Whitney test for two. Letters mark groups that differ; groups sharing a letter are not significantly different.</p></div>
+  <div class="card">
+    <div class="row">
+      <div class="field" style="width:180px"><label>Compare between</label>
+        <select onchange="S.statGroup=this.value;pageStats()">${vars.map(v=>`<option value="${v}" ${v===S.statGroup?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>
+      <div class="field" style="width:170px"><label>Post-hoc correction</label>
+        <select onchange="S.correction=this.value;pageStats()">
+          <option value="BH" ${S.correction==="BH"?'selected':''}>Benjamini–Hochberg</option>
+          <option value="bonf" ${S.correction==="bonf"?'selected':''}>Bonferroni</option>
+          <option value="none" ${S.correction==="none"?'selected':''}>None</option></select></div>
+      <div class="field" style="width:100px"><label>α</label><input type="number" step="0.01" value="${S.alpha}" oninput="S.alpha=parseFloat(this.value)||0.05;pageStats()"></div>
+      <button class="btn primary small" style="margin-bottom:12px" onclick="exportStats()">Download CSV</button>
+    </div>
+    ${withinTags(S.statGroup,"pageStats")}
+    ${S.ndFloor?`<div class="callout warn small">Non-detects are included at the floor (${fmtFloor()}), so within each gene they share the lowest rank. That suits these rank-based tests; don't run a t-test or ANOVA on floored values.</div>`:""}
+    <div class="callout info small">Kruskal–Wallis p-values match R's <span class="mono">kruskal.test</span>. Post-hoc letters use Dunn's test; agricolae's LSD-on-ranks can occasionally group borderline cases differently. Two-group p-values are exact permutation p-values (mid-ranks for ties); base R's <span class="mono">wilcox.test</span> switches to a normal approximation when there are ties, so it can differ slightly.</div>
+  </div>
+  <div id="statsOut"></div>
+  <div class="card"><h3>Plots</h3><div class="hint">Points are samples; red line is the group mean; letters are the post-hoc groups${(S.statWithin||[]).length?", compared only within each block (dashed dividers)":""}.</div><div class="chartgrid" id="charts"></div></div>`;
+  const out=runStats();
+  renderStatsTables(out); renderCharts(out);
+}
+function withinTags(exclude,rerender){
+  const vars=metaVars().filter(v=>v!==exclude);
+  if(!vars.length) return "";
+  const on=new Set(S.statWithin||[]);
+  return `<div class="row" style="align-items:center;gap:6px;margin:0 0 10px">
+    <span class="small" style="font-weight:600;color:var(--ink-soft);margin-right:2px">Test separately for each:</span>
+    ${vars.map(v=>`<label class="tag ${on.has(v)?'on':''}" style="margin:0"><input type="checkbox" ${on.has(v)?'checked':''} onchange="toggleStatWithin('${v}',${rerender})"> ${varLabel(v)}</label>`).join("")}
+    <span class="small muted">${on.size?"Groups are only compared within the same "+[...on].filter(v=>vars.includes(v)).join(" × ")+".":"All groups are compared with each other."}</span>
+  </div>`;
+}
+function renderStatsTables(out){
+  const el=$("#statsOut");
+  el.innerHTML=out.map(o=>{
+    const multi=o.within.length>0;
+    const body=o.blocks.map(b=>{
+      const head = multi? `<div class="subhead">${escapeHTML(b.block)}</div><div class="small" style="margin-bottom:6px;color:${b.p!=null&&b.p<S.alpha?'var(--moss)':'var(--ink-soft)'}">${testText(b)}</div>`
+        : (b.method==="none"? `<div class="small muted">${testText(b)}</div>` : `<div class="kv" style="margin-bottom:12px">
+            <div><div class="k">${b.method==="MW"?"Mann–Whitney U":"Kruskal–Wallis H"}</div><div class="v">${fmt(b.stat,b.method==="MW"?1:3)}</div></div>
+            ${b.method==="KW"?`<div><div class="k">df</div><div class="v">${b.df}</div></div>`:""}
+            <div><div class="k">p-value${b.exact?" (exact)":""}</div><div class="v" style="color:${b.p<S.alpha?'var(--moss)':'var(--ink)'}">${fmtP(b.p)}</div></div></div>`);
+      if(!b.names.length) return head;
+      return head+`<table style="width:auto"><thead><tr><th>${S.statGroup}</th><th class="num">n</th>${S.ndFloor?`<th class="num">at floor</th>`:""}<th class="num">mean −ΔCt</th><th class="num">mean expr</th><th>group</th></tr></thead><tbody>
+      ${b.names.map(n=>`<tr><td>${escapeHTML(n)}</td><td class="num">${b.n[n]}</td>${S.ndFloor?`<td class="num">${(b.ndn||{})[n]||0}</td>`:""}<td class="num">${fmt(b.gmean[n])}</td><td class="num">${fmt(b.gexpr[n],3)}</td><td class="let">${b.letters[n]||""}</td></tr>`).join("")}
+      </tbody></table>`;
+    }).join("");
+    return `<div class="card"><h3 style="font-style:italic">${o.gene}</h3>${body||'<div class="small muted">No data.</div>'}</div>`;
+  }).join("");
+}
+function renderCharts(out){
+  const el=$("#charts");
+  el.innerHTML=out.filter(o=>o.blocks.some(b=>b.names.length)).map(o=>{
+    return `<div class="chartcard"><h4>${o.gene}</h4>${jitterSVG(o)}</div>`;
+  }).join("") || `<div class="small muted">No plottable genes.</div>`;
+}
+function jitterSVG(o){
+  const units=[]; o.blocks.forEach((b,bi)=>b.names.forEach(n=>units.push({n,vals:b.groups[n],flags:b.ndFlags[n]||[],m:b.gmean[n],letter:b.letters[n]||"",bi})));
+  const allNames=uniq(units.map(u=>u.n));
+  const W=Math.max(260,units.length*34+52),H=200,padL=42,padB=42,padT=22,padR=10;
+  const allv=[].concat(...units.map(u=>u.vals.map(v=>Math.pow(2,v))));
+  const ymax=Math.max(...allv,0.0001)*1.18, ymin=0;
+  const band=(W-padL-padR)/units.length;
+  const x=(i)=>padL+(i+0.5)*band;
+  const y=(v)=>H-padB-(v-ymin)/(ymax-ymin)*(H-padB-padT);
+  const cols=["#2b5f8a","#b5761a","#a8342e","#2f6b57","#6a4a8a","#7a6a3a"];
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img">`;
+  for(let t=0;t<=4;t++){const v=ymin+(ymax-ymin)*t/4;const yy=y(v);s+=`<line x1="${padL}" y1="${yy}" x2="${W-padR}" y2="${yy}" stroke="#eee"/><text x="${padL-5}" y="${yy+3}" text-anchor="end" font-size="9" fill="#8695a6">${v.toFixed(v<1?2:1)}</text>`;}
+  s+=`<text x="11" y="${H/2}" transform="rotate(-90 11 ${H/2})" text-anchor="middle" font-size="9.5" fill="#4a5666">2^−ΔCt</text>`;
+  units.forEach((u,i)=>{
+    const cx=x(i), col=cols[allNames.indexOf(u.n)%cols.length];
+    if(i>0 && units[i-1].bi!==u.bi){ const xd=padL+band*i; s+=`<line x1="${xd}" y1="${padT-8}" x2="${xd}" y2="${H-padB+28}" stroke="#c9cdc4" stroke-dasharray="3 3"/>`; }
+    u.vals.forEach((v,k)=>{const jx=cx+((k%5)-2)*4;const yy=y(Math.pow(2,v));s+=u.flags[k]?`<circle cx="${jx}" cy="${yy}" r="3.2" fill="#fff" stroke="${col}" stroke-width="1.3"/>`:`<circle cx="${jx}" cy="${yy}" r="3.4" fill="${col}" fill-opacity="0.8" stroke="#fff" stroke-width="0.6"/>`;});
+    const my=y(Math.pow(2,u.m));
+    s+=`<line x1="${cx-Math.min(16,band*0.4)}" y1="${my}" x2="${cx+Math.min(16,band*0.4)}" y2="${my}" stroke="#c0392b" stroke-width="1.8"/>`;
+    s+=`<text x="${cx}" y="${padT-6}" text-anchor="middle" font-size="11" font-weight="700" fill="#1b2430">${u.letter}</text>`;
+    const lbl=u.n.length>8?u.n.slice(0,8)+"…":u.n;
+    s+=`<text x="${cx}" y="${H-padB+14}" text-anchor="end" font-size="9" fill="#4a5666" transform="rotate(-30 ${cx} ${H-padB+14})">${escapeHTML(lbl)}</text>`;
+  });
+  s+=`<line x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}" stroke="#ccc"/>`;
+  s+=`</svg>`;
+  return s;
+}
+function exportStats(){
+  const out=runStats();
+  const within=out.length?out[0].within:[];
+  const rows=[["gene",...(within.length?[within.join("_x_")]:[]),"group","n","n_at_floor","mean_negDCt","mean_expr","letter","test","statistic","df","p"]];
+  for(const o of out){ for(const b of o.blocks){
+    const tname=b.method==="MW"?(b.exact?"Mann-Whitney (exact)":"Mann-Whitney (normal approx.)"):(b.method==="KW"?"Kruskal-Wallis + Dunn ("+S.correction+")":"none (one group)");
+    b.names.forEach(n=>rows.push([o.gene,...(within.length?[b.block]:[]),n,b.n[n],(b.ndn||{})[n]||0,round(b.gmean[n],4),round(b.gexpr[n],6),b.letters[n]||"",tname,round(b.stat,4),b.df??"",round(b.p,6)]));
+  } }
+  downloadCSV((S.experiment||"qPCR")+"_stats.csv",rows);
+}
+
+/* ---------- Step 6: Fold change ---------- */
+function pageFC(){
+  const m=$("#main");
+  const vars=metaVars();
+  if(!vars.includes(S.fcGroup))S.fcGroup=vars[0]||"genotype";
+  const levels=uniq(analysisSamples().map(s=>(S.meta[s]||{})[S.fcGroup]).filter(Boolean));
+  if(!levels.includes(S.fcControl)) S.fcControl = levels.find(l=>/wt|wild/i.test(l))||levels[0]||"";
+  const bgMode=S.fcMode==="background";
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 7</div><h2>Fold change vs control</h2>
+    <p>Relative expression against a calibrator. Relative = <span class="mono">−ΔΔCt</span> (−ΔCt minus the calibrator mean); fold change = <span class="mono">2^−ΔΔCt</span>.</p></div>
+  <div class="card">
+    <div class="row">
+      <div class="field" style="width:270px"><label>Compare each sample with</label>
+        <select onchange="S.fcMode=this.value;pageFC()">
+          <option value="group" ${!bgMode?'selected':''}>One control group</option>
+          <option value="background" ${bgMode?'selected':''}>Wild type of its own background</option></select></div>
+      ${bgMode? fcBgFields() : `
+      <div class="field" style="width:170px"><label>Control grouping</label>
+        <select onchange="S.fcGroup=this.value;pageFC()">${vars.map(v=>`<option value="${v}" ${v===S.fcGroup?'selected':''}>${varLabel(v)}</option>`).join("")}</select></div>
+      <div class="field" style="width:190px"><label>Control group</label>
+        <select onchange="S.fcControl=this.value;pageFC()">${levels.map(l=>`<option ${l===S.fcControl?'selected':''}>${l}</option>`).join("")}</select></div>
+      <div class="field" style="width:190px"><label>Normalise within <span class="note">optional block</span></label>
+        <select onchange="S.fcWithin=this.value;pageFC()">
+          <option value="" ${S.fcWithin===""?'selected':''}>— whole experiment —</option>
+          ${vars.filter(v=>v!==S.fcGroup).map(v=>`<option value="${v}" ${v===S.fcWithin?'selected':''}>${varLabel(v)}</option>`).join("")}</select></div>`}
+      <button class="btn primary small" style="margin-bottom:12px" onclick="exportFC()">Download CSV</button>
+    </div>
+    ${bgMode? fcBgSummary() : (S.fcWithin?`<div class="callout info small">Each sample is compared to <b>${S.fcControl}</b> within its own ${S.fcWithin} — so e.g. an LP sample is normalised to LP control, not to control pooled across conditions.</div>`:`<div class="callout warn small">Comparing every sample to <b>${S.fcControl}</b> pooled across the whole experiment. If your control spans several conditions, set “Normalise within” so each sample uses its matching control.</div>`)}
+  </div>
+  ${rExportCard()}
+  <div class="card" id="fcOut"></div>`;
+  renderFC();
+}
+function fcBgFields(){
+  const {cond,inoc,conds,inocs}=fcCalSettings();
+  return `${conds.length?`<div class="field" style="width:190px"><label>Wild type at condition</label>
+      <select onchange="S.fcCalCond=this.value;pageFC()">
+        ${conds.map(c=>`<option value="${escapeHTML(c)}" ${c===cond?'selected':''}>${escapeHTML(c)}</option>`).join("")}
+        <option value="__same" ${cond==="__same"?'selected':''}>Same as the sample</option></select></div>`:""}
+    ${inocs.length>1?`<div class="field" style="width:170px"><label>Wild type inoculation</label>
+      <select onchange="S.fcCalInoc=this.value;pageFC()">
+        ${inocs.map(c=>`<option value="${escapeHTML(c)}" ${c===inoc?'selected':''}>${escapeHTML(c)}</option>`).join("")}
+        <option value="__any" ${inoc==="__any"?'selected':''}>Any</option></select></div>`:""}`;
+}
+function fcBgSummary(){
+  syncBg();
+  const bgs=bgList();
+  if(!bgs.length) return `<div class="callout warn small">No genetic backgrounds are set yet. Assign each genotype a background on the <a href="#" onclick="STEP=2;render();return false">Sample information</a> step.</div>`;
+  const {cond,inoc}=fcCalSettings();
+  const fc=runFoldChange();
+  const ss=analysisSamples();
+  const noBg=uniq(ss.filter(s=>!(S.meta[s]||{}).background).map(s=>(S.meta[s]||{}).genotype||"(blank)"));
+  const rowsHtml=bgs.map(b=>{
+    const gs=genotypesIn(b), ref=refFor(b);
+    const keys=Object.keys(fc.calN).filter(k=>k.startsWith(b+"|"));
+    const nTxt=keys.length? keys.map(k=>`${fc.calN[k]}${cond==="__same"?` at ${escapeHTML(k.slice(b.length+1)||"—")}`:""}`).join(", ") : "0";
+    const bq=b.replace(/\\/g,"\\\\").replace(/'/g,"\\'");
+    return `<tr><td><b>${escapeHTML(b)}</b></td>
+      <td><select style="padding:4px 6px" onchange="setBgRef('${bq}',this.value);pageFC()">
+        ${ref?"":`<option value="" selected>— choose —</option>`}
+        ${gs.map(g=>`<option value="${escapeHTML(g)}" ${g===ref?'selected':''}>${escapeHTML(g)}</option>`).join("")}</select></td>
+      <td class="num">${ref?nTxt:"—"}</td>
+      <td>${gs.filter(g=>g!==ref).map(escapeHTML).join(", ")||"—"}</td></tr>`;
+  }).join("");
+  const condTxt = cond==="__same"? "at the same condition as each sample" : `at ${escapeHTML(cond)}`;
+  return `<table style="width:auto;margin-top:4px"><thead><tr><th>Background</th><th>Wild type (calibrator)</th><th class="num">Calibrator samples</th><th>Lines compared with it</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+    <div class="callout info small" style="margin-top:12px">Each sample is compared with the wild type of its own background ${condTxt}${inoc!=="__any"?`, ${escapeHTML(inoc)} plants only`:""}. ${cond==="__same"?"":"Differences between conditions stay visible, because every condition shares one calibrator per background. "}Values from different backgrounds are relative to different wild types, so compare lines with their own wild type rather than across backgrounds.</div>
+    ${noBg.length?`<div class="callout warn small">No background set for ${noBg.map(escapeHTML).join(", ")}, so these samples get no fold change. Set it on the Sample information step.</div>`:""}
+    ${bgs.some(b=>!refFor(b))?`<div class="callout warn small">Choose the wild type for every background above.</div>`:""}`;
+}
+function renderFC(){
+  const el=$("#fcOut"); const fcAll=runFoldChange(); const {rows,goi}=fcAll;
+  const showBlock=fcAll.bgMode || !!S.fcWithin;
+  const blockHead=fcAll.bgMode? "compared with" : S.fcWithin;
+  el.innerHTML=`${S.ndFloor?`<div class="small muted" style="margin-bottom:10px">Grey italic values were set to the floor (${fmtFloor()}) before the fold change was taken.</div>${ctrlFloorWarning(fcAll,goi).replace('margin-top:8px','margin-bottom:12px')}`:""}<div class="tablewrap"><table><thead><tr><th>cDNA</th><th>${fcAll.bgMode?"genotype":S.fcGroup}</th>${showBlock?`<th>${blockHead}</th>`:''}
+    ${goi.map(g=>`<th class="num">${g} rel</th><th class="num">${g} FC</th>`).join("")}</tr></thead><tbody>
+    ${rows.map(r=>`<tr><td class="mono">${r.sample}</td><td>${r.group}</td>${showBlock?`<td class="small">${r.block}</td>`:''}
+      ${goi.map(g=>{const c=r[g+'__nd']?'num nd':'num';return `<td class="${c}">${fmt(r[g+'__rel'])}</td><td class="${c}">${Math.abs(r[g+'__fc'])<0.001&&r[g+'__fc']!==0&&isNum(r[g+'__fc'])?r[g+'__fc'].toExponential(2):fmt(r[g+'__fc'],3)}</td>`;}).join("")}</tr>`).join("")}
+  </tbody></table></div>`;
+}
+function exportFC(){
+  const fcAll=runFoldChange(); const {rows,goi}=fcAll;
+  const showBlock=fcAll.bgMode||!!S.fcWithin;
+  const head=["cDNA",fcAll.bgMode?"genotype":S.fcGroup]; if(showBlock)head.push(fcAll.bgMode?"compared_with":S.fcWithin);
+  goi.forEach(g=>{head.push(g+"_relative_negDDCt",g+"_FoldChange"); if(S.ndFloor) head.push(g+"_status");});
+  const out=[head];
+  rows.forEach(r=>{const row=[r.sample,r.group];if(showBlock)row.push(r.block);goi.forEach(g=>{row.push(round(r[g+"__rel"],6),round(r[g+"__fc"],10)); if(S.ndFloor) row.push(isNum(r[g+"__rel"])?ndLabel(r[g+"__nd"]):"");});out.push(row);});
+  downloadCSV((S.experiment||"qPCR")+"_foldchange_vs_"+(fcAll.bgMode?"background_WT":S.fcControl)+".csv",out);
+}
+
+/* ---------- Step 7: interactive graphs ---------- */
+const PALETTES={
+  lab:["#2f6b57","#b5761a","#a8342e","#2b5f8a","#6a4a8a","#7a6a3a","#3a8a7a","#c06a3a"],
+  sophie:["#5286b0","#dfa057","#ca706a","#7a9a6a","#9a7ab0","#b0906a"],
+  mono:["#1f4b37","#3a6b57","#568b77","#73ab97","#90cbb7"]
+};
+function currentGroupKeys(){
+  const gv=S.gGroup, gv2=S.gGroup2, keys=new Set();
+  const within=(S.statWithin||[]).filter(v=>metaVars().includes(v));
+  const blockIdx={}, keyBlock={};
+  for(const s of analysisSamples()){
+    const a=(S.meta[s]||{})[gv]||"(blank)";
+    const k=(!gv2||gv2===gv)? a : a+" / "+((S.meta[s]||{})[gv2]||"(blank)");
+    keys.add(k);
+    if(within.length){ const b=blockKey(s,within); if(!(b in blockIdx)) blockIdx[b]=Object.keys(blockIdx).length; if(!(k in keyBlock)) keyBlock[k]=b; }
+  }
+  let base=[...keys].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  if(within.length) base.sort((a,b)=>(blockIdx[keyBlock[a]]-blockIdx[keyBlock[b]])||(WT_RE.test(b)-WT_RE.test(a))||natCmp(a,b));
+  if(S.gOrder&&S.gOrder.length){ base=[...S.gOrder.filter(k=>keys.has(k)), ...base.filter(k=>!S.gOrder.includes(k))]; }
+  return base;
+}
+function moveCat(i,dir){
+  const ord=currentGroupKeys(); const j=i+dir; if(j<0||j>=ord.length)return;
+  [ord[i],ord[j]]=[ord[j],ord[i]]; S.gOrder=ord; pageGraphs();
+}
+function graphDataset(gene){
+  const gv=S.gGroup, gv2=S.gGroup2;
+  const ce=computeExpression(); const {res}=ce;
+  const keyOf=r=>{const a=(S.meta[r.sample]||{})[gv]||"(blank)"; if(!gv2||gv2===gv)return a; const b=(S.meta[r.sample]||{})[gv2]||"(blank)"; return a+" / "+b;};
+  let valMap, floorY=null, floorOfS=null, fcBg=false;
+  const fOn=ce.floorOn, nf=ce.ndctFloor;
+  if(S.gValue==="fc"){const fc=runFoldChange(); fcBg=fc.bgMode; const byS={}, flS={};
+    fc.rows.forEach(r=>{byS[r.sample]=r[gene+"__fc"]; const cm=r.calKey==null?null:(fc.controlMean[gene]||{})[r.calKey]; flS[r.sample]=(fOn&&isNum(cm))?Math.pow(2,nf-cm):null;});
+    valMap=r=>byS[r.sample]; floorOfS=s=>flS[s]; }
+  else if(S.gValue==="ndct"){valMap=r=>r[gene+"__ndct"]; if(fOn) floorY=nf;}
+  else if(S.gValue==="paper"){valMap=r=>r[gene+"__paper"]; if(fOn) floorY=ndFloorVal();}
+  else {valMap=r=>r[gene+"__expr"]; if(fOn) floorY=Math.pow(2,nf);}
+  const within=(S.statWithin||[]).filter(v=>metaVars().includes(v));
+  const groups={}, ndctG={}, flags={}, gFloors={}, keyBlocks={};
+  for(const r of res){const k=keyOf(r);const v=valMap(r);
+    if(isNum(v)){(groups[k] ||= []).push(v);(flags[k] ||= []).push(!!r[gene+"__nd"]); if(floorOfS)(gFloors[k] ||= []).push(floorOfS(r.sample));}
+    const nd=r[gene+"__ndct"];if(isNum(nd)){(ndctG[k] ||= []).push(nd); (keyBlocks[k] ||= new Set()).add(within.length?blockKey(r.sample,within):"");}}
+  // fold change: the floor level depends on each sample's calibrator
+  let floorByGroup=null;
+  if(floorOfS){
+    const lv={}; for(const k in gFloors){ const u=uniq(gFloors[k].filter(isNum).map(v=>v.toPrecision(10))); lv[k]= u.length===1? Number(u[0]) : null; }
+    const all=uniq(Object.values(lv).filter(isNum).map(v=>v.toPrecision(10)));
+    if(all.length===1 && Object.values(lv).every(isNum)) floorY=Number(all[0]); else if(all.length) floorByGroup=lv;
+  }
+  const ck=currentGroupKeys();
+  const present=Object.keys(groups);
+  const order=[...ck.filter(k=>groups[k]), ...present.filter(k=>!ck.includes(k))];
+  // significance letters: within each block (if set), otherwise across all groups
+  let letters={}, testTxt=null, blockOfKey=null;
+  const mixed=within.length && Object.values(keyBlocks).some(b=>b.size>1);
+  if(mixed){ testTxt=`letters off: an x-axis group mixes ${within.join(" × ")} levels`; }
+  else if(within.length){
+    blockOfKey={}; const byBlock={};
+    for(const k in keyBlocks){ const b=[...keyBlocks[k]][0]; blockOfKey[k]=b; (byBlock[b] ||= {})[k]=ndctG[k]; }
+    for(const b in byBlock){ Object.assign(letters, testGroups(byBlock[b]).letters); }
+    testTxt=`letters compare groups within each ${within.join(" × ")}`;
+  } else {
+    const tr=testGroups(ndctG); letters=tr.letters;
+    if(tr.method==="KW") testTxt=`KW p = ${tr.p<1e-4?tr.p.toExponential(2):tr.p.toFixed(4)}`;
+    else if(tr.method==="MW") testTxt=`Mann–Whitney p = ${tr.p<1e-4?tr.p.toExponential(2):tr.p.toFixed(4)}${tr.exact?" (exact)":""}`;
+  }
+  const label=S.gValue==="fc"?(fcBg?"Fold change vs background WT (2^−ΔΔCt)":"Fold change (2^−ΔΔCt)"):(S.gValue==="ndct"?"−ΔCt":(S.gValue==="paper"?"Expression, 2^(40−Ct)/10":"Normalised expression (2^−ΔCt)"));
+  const anyFloored=Object.values(flags).some(a=>a.some(Boolean));
+  const floorLabel=S.gValue==="paper"?`detection limit, ${fmtFloor()} (Ct ${round(ndFloorCt(),1)})`:`detection limit (Ct ${round(ndFloorCt(),1)})`;
+  return {gene,groups,order,letters,testTxt,label,flags,floorY,floorLabel,anyFloored,floorByGroup,blockOfKey};
+}
+function chartSVG(ds,{W=680,H=440,thumb=false}={}){
+  const {groups,order,letters,label,gene}=ds;
+  const pal=PALETTES[S.gPalette]||PALETTES.lab;
+  const showDet = !thumb && S.ndFloor && ds.flags;
+  const padL=thumb?46:64, padB=(thumb?54:84)+(showDet?28:0), padT=thumb?26:34, padR=16;
+  const logY = S.gLogY && S.gValue!=="ndct";
+  let allv=[].concat(...order.map(n=>groups[n]));
+  if(isNum(ds.floorY) && ds.anyFloored && !(logY&&ds.floorY<=0)) allv=allv.concat([ds.floorY]);
+  if(!allv.length) return `<div class="small muted" style="padding:14px">No data for ${gene}.</div>`;
+  let lo=Math.min(...allv), hi=Math.max(...allv);
+  const stat=n=>{const a=groups[n];const m=mean(a);const sd=a.length>1?Math.sqrt(a.reduce((s,v)=>s+(v-m)*(v-m),0)/(a.length-1)):0;const sem=a.length>1?sd/Math.sqrt(a.length):0;const q=a.slice().sort((x,y)=>x-y);const qt=p=>{const idx=(q.length-1)*p;const b=Math.floor(idx);return q[b]+(q[b+1]-q[b]||0)*(idx-b);};return {m,sd,sem,med:qt(.5),q1:qt(.25),q3:qt(.75),min:q[0],max:q[q.length-1]};};
+  const stats=Object.fromEntries(order.map(n=>[n,stat(n)]));
+  // y range
+  let ymin,ymax;
+  if(S.gValue==="ndct"){ ymin=Math.min(0,lo); ymax=hi; const pad=(ymax-ymin)*0.15||1; ymin-=pad*0.3; ymax+=pad; }
+  else if(logY){ const pos=allv.filter(v=>v>0); lo=Math.min(...pos); ymin=Math.pow(10,Math.floor(Math.log10(lo))); ymax=Math.pow(10,Math.ceil(Math.log10(hi))); }
+  else { ymin=0; ymax=hi*1.2; }
+  const topPad = S.gLetters?0.08:0; ymax += (ymax-ymin)*topPad;
+  // manual axis overrides (blank = auto). For log, ignore a non-positive min.
+  const umin=parseFloat(S.gYMin), umax=parseFloat(S.gYMax);
+  if(isFinite(umin) && !(logY&&umin<=0)) ymin=umin;
+  if(isFinite(umax)) ymax=umax;
+  if(!(ymax>ymin)) ymax=ymin+(logY?ymin*9||1:1); // guard against inverted/zero range
+  const plotH=H-padB-padT, plotW=W-padL-padR;
+  const yToPx=v=>{ if(logY){const t=(Math.log10(v)-Math.log10(ymin))/(Math.log10(ymax)-Math.log10(ymin));return H-padB-t*plotH;} return H-padB-((v-ymin)/(ymax-ymin))*plotH; };
+  const xBand=plotW/order.length;
+  const xCenter=i=>padL+xBand*(i+0.5);
+  const fs=thumb?9:12;
+  let s=`<svg id="${thumb?'':'mainChart'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="max-width:100%;height:auto;font-family:-apple-system,Segoe UI,Roboto,sans-serif">`;
+  s+=`<rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>`;
+  // y grid + ticks
+  const ticks=[];
+  if(logY){ for(let e=Math.log10(ymin);e<=Math.log10(ymax)+1e-9;e++)ticks.push(Math.pow(10,e)); }
+  else { for(let t=0;t<=5;t++)ticks.push(ymin+(ymax-ymin)*t/5); }
+  ticks.forEach(v=>{const y=yToPx(v);s+=`<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="#eef0ec"/><text x="${padL-6}" y="${y+3}" text-anchor="end" font-size="${fs-1}" fill="#8695a6">${logY?(v>=0.001?v.toLocaleString():v.toExponential(0)):(Math.abs(v)>=100?v.toFixed(0):v.toFixed(v===0?0:(ymax<3?2:1)))}</text>`;});
+  // axis titles
+  s+=`<text x="${16}" y="${padT+plotH/2}" transform="rotate(-90 16 ${padT+plotH/2})" text-anchor="middle" font-size="${fs}" fill="#4a5666" font-weight="600">${label}</text>`;
+  // baseline
+  s+=`<line x1="${padL}" y1="${yToPx(S.gValue==="ndct"?Math.min(0,ymin):ymin)}" x2="${W-padR}" y2="${yToPx(S.gValue==="ndct"?Math.min(0,ymin):ymin)}" stroke="#c9cdc4"/>`;
+  // detection-limit line (non-detect floor)
+  if(isNum(ds.floorY) && !(logY&&ds.floorY<=0) && ds.floorY>=ymin && ds.floorY<=ymax){
+    const fy=yToPx(ds.floorY);
+    s+=`<line x1="${padL}" y1="${fy}" x2="${W-padR}" y2="${fy}" stroke="#8695a6" stroke-width="1" stroke-dasharray="5 4"/>`;
+    if(!thumb){
+      const lw=ds.floorLabel.length*5.9+8, nb=Math.min(order.length,Math.ceil(lw/xBand));
+      const fl=(ds.flags||{}), hasF=i=>(fl[order[i]]||[]).some(Boolean);
+      const leftFree=order.slice(0,nb).every((_,i)=>!hasF(i)), rightFree=order.slice(-nb).every((_,i)=>!hasF(order.length-nb+i));
+      const below = fy+13 < H-padB-1;
+      let x=W-padR-2, anchor="end", y=fy-5;
+      if(rightFree){} else if(leftFree){ x=padL+4; anchor="start"; } else if(below){ x=padL+4; anchor="start"; y=fy+12; }
+      s+=`<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="10.5" fill="#ffffff" stroke="#ffffff" stroke-width="3" stroke-linejoin="round">${ds.floorLabel}</text>`;
+      s+=`<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="10.5" fill="#6b7888">${ds.floorLabel}</text>`;
+    }
+  }
+  // per-group detection-limit segments when groups use different calibrators (fold change)
+  if(!isNum(ds.floorY) && ds.floorByGroup){
+    order.forEach((n,i)=>{ const L=ds.floorByGroup[n]; if(!isNum(L)||(logY&&L<=0)||L<ymin||L>ymax) return; const fy=yToPx(L);
+      s+=`<line x1="${padL+xBand*i+3}" y1="${fy}" x2="${padL+xBand*(i+1)-3}" y2="${fy}" stroke="#8695a6" stroke-width="1" stroke-dasharray="5 4"/>`; });
+  }
+  // dividers between blocks that are tested separately
+  if(ds.blockOfKey){ order.forEach((n,i)=>{ if(i>0 && ds.blockOfKey[n]!==ds.blockOfKey[order[i-1]]){ const xd=padL+xBand*i; s+=`<line x1="${xd}" y1="${padT}" x2="${xd}" y2="${H-padB}" stroke="#b7bdb3" stroke-width="1" stroke-dasharray="2 4"/>`; } }); }
+  if(showDet) s+=`<text x="${padL-6}" y="${H-padB+13}" text-anchor="end" font-size="${fs-2}" fill="#8695a6">detected</text>`;
+  order.forEach((n,i)=>{
+    const cx=xCenter(i), col=pal[i%pal.length], st=stats[n], a=groups[n];
+    const bw=Math.min(xBand*0.62,64);
+    if(S.gType==="bar"){
+      const y0=yToPx(logY?ymin:0), yb=yToPx(st.m);
+      s+=`<rect x="${cx-bw/2}" y="${Math.min(y0,yb)}" width="${bw}" height="${Math.abs(y0-yb)}" fill="${col}" fill-opacity="0.82" rx="2"/>`;
+      if(st.sem>0){const yt=yToPx(st.m+st.sem),yb2=yToPx(st.m-st.sem);s+=`<line x1="${cx}" y1="${yt}" x2="${cx}" y2="${yb2}" stroke="#3a3f45" stroke-width="1.3"/><line x1="${cx-6}" y1="${yt}" x2="${cx+6}" y2="${yt}" stroke="#3a3f45" stroke-width="1.3"/><line x1="${cx-6}" y1="${yb2}" x2="${cx+6}" y2="${yb2}" stroke="#3a3f45" stroke-width="1.3"/>`;}
+    } else if(S.gType==="box"){
+      const yq1=yToPx(st.q1),yq3=yToPx(st.q3),ymed=yToPx(st.med),ymn=yToPx(st.min),ymx=yToPx(st.max);
+      s+=`<line x1="${cx}" y1="${ymx}" x2="${cx}" y2="${ymn}" stroke="${col}" stroke-width="1.2"/>`;
+      s+=`<line x1="${cx-bw/3}" y1="${ymx}" x2="${cx+bw/3}" y2="${ymx}" stroke="${col}"/><line x1="${cx-bw/3}" y1="${ymn}" x2="${cx+bw/3}" y2="${ymn}" stroke="${col}"/>`;
+      s+=`<rect x="${cx-bw/2}" y="${Math.min(yq1,yq3)}" width="${bw}" height="${Math.abs(yq1-yq3)}" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="1.3"/>`;
+      s+=`<line x1="${cx-bw/2}" y1="${ymed}" x2="${cx+bw/2}" y2="${ymed}" stroke="${col}" stroke-width="2"/>`;
+    }
+    // points
+    if(S.gType==="dot" || S.gPoints){
+      const fl=(ds.flags||{})[n]||[];
+      a.forEach((v,k)=>{const jx=cx+(((k*2654435761)%1000)/1000-0.5)*bw*0.7;const yy=yToPx(v<=0&&logY?ymin:v);
+        s+= fl[k]
+          ? `<circle cx="${jx.toFixed(1)}" cy="${yy.toFixed(1)}" r="${thumb?2.4:3.5}" fill="#fff" stroke="${S.gType==='bar'?'#1b2430':col}" stroke-width="${thumb?1.1:1.5}"/>`
+          : `<circle cx="${jx.toFixed(1)}" cy="${yy.toFixed(1)}" r="${thumb?2.6:3.8}" fill="${col}" fill-opacity="${S.gType==='dot'?0.82:0.5}" stroke="#fff" stroke-width="0.7"/>`;});
+    }
+    if(S.gType==="dot"){const my=yToPx(st.m);s+=`<line x1="${cx-bw/2}" y1="${my}" x2="${cx+bw/2}" y2="${my}" stroke="#c0392b" stroke-width="2"/>`;}
+    // letters
+    if(S.gLetters&&letters[n]){const topV=S.gType==="bar"?st.m+st.sem:Math.max(...a);const ly=yToPx(topV)-(thumb?7:10);s+=`<text x="${cx}" y="${ly}" text-anchor="middle" font-size="${fs+1}" font-weight="700" fill="#1b2430">${letters[n]}</text>`;}
+    // detection count (non-detect floor on)
+    const dOff = showDet?16:0;
+    if(showDet){ const fl2=(ds.flags||{})[n]||[]; const nd=fl2.filter(Boolean).length; s+=`<text x="${cx}" y="${H-padB+13}" text-anchor="middle" font-size="${fs-1}" fill="${nd?'#a8342e':'#8695a6'}">${a.length-nd}/${a.length}</text>`; }
+    // x label
+    const lbl=n.length>(thumb?9:16)?n.slice(0,thumb?9:16)+"…":n;
+    const rotate = order.length>3 || n.length>8;
+    if(rotate) s+=`<text x="${cx}" y="${H-padB+12+dOff}" text-anchor="end" font-size="${fs}" fill="#4a5666" transform="rotate(-35 ${cx} ${H-padB+12+dOff})">${lbl}</text>`;
+    else s+=`<text x="${cx}" y="${H-padB+16+dOff}" text-anchor="middle" font-size="${fs}" fill="#4a5666">${lbl}</text>`;
+  });
+  // group-axis title
+  const gtitle=S.gGroup2&&S.gGroup2!==S.gGroup? (S.gGroup+" / "+S.gGroup2): S.gGroup;
+  s+=`<text x="${padL+plotW/2}" y="${H-6}" text-anchor="middle" font-size="${fs}" fill="#4a5666" font-weight="600">${gtitle}</text>`;
+  // title
+  s+=`<text x="${padL}" y="${padT-12}" font-size="${thumb?12:15}" font-style="italic" font-weight="700" fill="#1b2430">${gene}</text>`;
+  if(!thumb && ds.testTxt && S.gLetters) s+=`<text x="${W-padR}" y="${padT-12}" text-anchor="end" font-size="11" fill="#8695a6">${escapeHTML(ds.testTxt)}</text>`;
+  s+=`</svg>`;
+  return s;
+}
+function pageGraphs(){
+  const m=$("#main");
+  const vars=metaVars();
+  const goi=goiList();
+  if(!S.gGene||!goi.includes(S.gGene))S.gGene=goi[0]||"";
+  if(!vars.includes(S.gGroup))S.gGroup=vars[0]||"genotype";
+  const canFC = vars.includes(S.fcGroup);
+  if(S.gValue==="fc" && !S.fcControl){
+    const lv=uniq(analysisSamples().map(s=>(S.meta[s]||{})[S.fcGroup]).filter(Boolean));
+    S.fcControl = lv.find(l=>/wt|wild/i.test(l))||lv[0]||"";
+  }
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Step 8</div><h2>Graphs</h2>
+    <p>Plot your results however you like. Pick a gene, what to group by, and the chart style — everything updates live. Download any chart as SVG (vector, for figures) or PNG.</p></div>
+  <div class="card">
+    <div class="row">
+      <div class="field" style="width:150px"><label>Gene</label><select onchange="S.gGene=this.value;drawGraphs()">${goi.map(g=>`<option ${g===S.gGene?'selected':''}>${g}</option>`).join("")}</select></div>
+      <div class="field" style="width:170px"><label>Value</label><select onchange="S.gValue=this.value;if(this.value==='paper')S.gLogY=true;pageGraphs()">
+        <option value="expr" ${S.gValue==="expr"?'selected':''}>Expression 2^−ΔCt</option>
+        <option value="paper" ${S.gValue==="paper"?'selected':''}>Expression 2^(40−Ct)/10</option>
+        <option value="ndct" ${S.gValue==="ndct"?'selected':''}>−ΔCt</option>
+        <option value="fc" ${S.gValue==="fc"?'selected':''}>Fold change</option></select></div>
+      <div class="field" style="width:130px"><label>Chart</label><select onchange="S.gType=this.value;drawGraphs()">
+        <option value="dot" ${S.gType==="dot"?'selected':''}>Dot plot</option>
+        <option value="bar" ${S.gType==="bar"?'selected':''}>Bar (mean±SEM)</option>
+        <option value="box" ${S.gType==="box"?'selected':''}>Box plot</option></select></div>
+      <div class="field" style="width:150px"><label>Group by</label><select onchange="S.gGroup=this.value;S.gOrder=[];pageGraphs()">${vars.map(v=>`<option value="${v}" ${v===S.gGroup?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>
+      <div class="field" style="width:150px"><label>Then by <span class="note">optional</span></label><select onchange="S.gGroup2=this.value;S.gOrder=[];pageGraphs()">
+        <option value="" ${S.gGroup2===""?'selected':''}>— none —</option>
+        ${vars.filter(v=>v!==S.gGroup).map(v=>`<option value="${v}" ${v===S.gGroup2?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>
+    </div>
+    <div class="row" style="margin-top:2px">
+      <label class="tag ${S.gLetters?'on':''}"><input type="checkbox" ${S.gLetters?'checked':''} onchange="S.gLetters=this.checked;drawGraphs()"> Significance letters</label>
+      <label class="tag ${S.gPoints?'on':''}" style="${S.gType==='dot'?'opacity:.4;pointer-events:none':''}"><input type="checkbox" ${S.gPoints?'checked':''} onchange="S.gPoints=this.checked;drawGraphs()"> Overlay points</label>
+      <label class="tag ${S.gLogY?'on':''}" style="${S.gValue==='ndct'?'opacity:.4;pointer-events:none':''}"><input type="checkbox" ${S.gLogY?'checked':''} onchange="S.gLogY=this.checked;drawGraphs()"> Log y-axis</label>
+      <label class="tag ${S.ndFloor?'on':''}" title="Give samples with no usable wells the floor value (set on the Results step)"><input type="checkbox" ${S.ndFloor?'checked':''} onchange="S.ndFloor=this.checked;pageGraphs();setFoot();touchAutosave()"> Non-detects at ${fmtFloor()}</label>
+      <div class="field" style="width:90px;margin-bottom:0"><label>Y min <span class="note">auto</span></label><input type="number" step="any" value="${S.gYMin||''}" placeholder="auto" oninput="S.gYMin=this.value;drawGraphs()"></div>
+      <div class="field" style="width:90px;margin-bottom:0"><label>Y max <span class="note">auto</span></label><input type="number" step="any" value="${S.gYMax||''}" placeholder="auto" oninput="S.gYMax=this.value;drawGraphs()"></div>
+      <button class="btn small" onclick="S.gYMin='';S.gYMax='';pageGraphs()">Reset axis</button>
+      <div class="field" style="width:140px;margin-bottom:0"><label>Palette</label><select onchange="S.gPalette=this.value;drawGraphs()">
+        <option value="lab" ${S.gPalette==="lab"?'selected':''}>Lab</option>
+        <option value="sophie" ${S.gPalette==="sophie"?'selected':''}>Blue-amber-red</option>
+        <option value="mono" ${S.gPalette==="mono"?'selected':''}>Greens</option></select></div>
+    </div>
+    <div style="margin-top:8px">${withinTags(null,"pageGraphs")}</div>
+    ${(()=>{const ck=currentGroupKeys(); if(ck.length<2)return ''; return `<div class="row" style="margin-top:10px;align-items:center;gap:6px">
+      <span class="small" style="font-weight:600;color:var(--ink-soft);margin-right:2px">X-axis order:</span>
+      ${ck.map((k,i)=>`<span class="tag" style="gap:5px;cursor:default">${i>0?`<button class="btn small ghost" style="padding:0 3px" title="move left" onclick="moveCat(${i},-1)">◀</button>`:'<span style="width:9px;display:inline-block"></span>'}<span>${k}</span>${i<ck.length-1?`<button class="btn small ghost" style="padding:0 3px" title="move right" onclick="moveCat(${i},1)">▶</button>`:'<span style="width:9px;display:inline-block"></span>'}</span>`).join('')}
+      ${S.gOrder&&S.gOrder.length?`<button class="btn small" onclick="S.gOrder=[];pageGraphs()">Reset order</button>`:''}
+    </div>`;})()}
+    ${S.ndFloor?`<div class="callout info small" style="margin-top:8px">Hollow points are samples with no usable wells (or detected below the floor), set to ${fmtFloor()} on the 2^(40−Ct)/10 scale, i.e. Ct ${round(ndFloorCt(),1)}. The dashed line marks that level${S.gValue==="fc"&&(S.fcWithin||S.fcMode==="background")?"; with fold change it is drawn per group, because each calibrator gives its own level":""}. The numbers under each group are detected / total. ${S.gValue==="paper"&&!S.gLogY?"Use a log y-axis for this scale; on a linear axis the non-detects sit on zero.":""}</div>`:``}
+    ${S.gValue==="fc"&&S.ndFloor?ctrlFloorWarning(runFoldChange(),[S.gGene]):""}
+    ${S.gValue==="fc"?`<div class="callout info small" style="margin-top:8px">${S.fcMode==="background"?(()=>{const c=fcCalSettings();return `Fold change compares each line with the wild type of its own background${c.cond==="__same"?" at the same condition":` at ${escapeHTML(c.cond)}`}${c.inoc!=="__any"?` (${escapeHTML(c.inoc)})`:""}. Values from different backgrounds are relative to different wild types.`;})():`Fold change uses control <b>${S.fcControl||"(unset)"}</b>${S.fcWithin?` within ${S.fcWithin}`:""}.`} Change this on the Fold change step. Significance letters are from tests on −ΔCt, so the calibrator doesn't change them.</div>`:``}
+  </div>
+  <div class="card">
+    <div class="btnrow" style="margin-bottom:10px">
+      <button class="btn small primary" onclick="downloadChart('svg')">Download SVG</button>
+      <button class="btn small" onclick="downloadChart('png')">Download PNG</button>
+      <span class="small muted">letters = Kruskal–Wallis + Dunn (or exact Mann–Whitney for two groups) on −ΔCt${(S.statWithin||[]).length?`, within each ${(S.statWithin||[]).filter(v=>metaVars().includes(v)).join(" × ")}`:""}</span>
+    </div>
+    <div id="bigChart" style="text-align:center"></div>
+  </div>
+  <div class="card">
+    <h3>All genes</h3><div class="hint">Same settings, every gene of interest at a glance.</div>
+    <div class="chartgrid" id="thumbGrid"></div>
+  </div>`;
+  drawGraphs();
+}
+function drawGraphs(){
+  const big=$("#bigChart"); if(big){ big.innerHTML=chartSVG(graphDataset(S.gGene),{W:680,H:440}); }
+  const grid=$("#thumbGrid");
+  if(grid){ grid.innerHTML=goiList().map(g=>`<div class="chartcard">${chartSVG(graphDataset(g),{W:300,H:240,thumb:true})}</div>`).join(""); }
+  // keep the checkbox enable/disable states fresh without a full re-render
+}
+function downloadChart(kind){
+  const svg=$("#mainChart"); if(!svg){return;}
+  const name=(S.experiment||"qPCR")+"_"+S.gGene+"_"+S.gType;
+  const xml=new XMLSerializer().serializeToString(svg);
+  if(kind==="svg"){ const blob=new Blob([xml],{type:"image/svg+xml"}); const url=URL.createObjectURL(blob); const a=document.createElement("a");a.href=url;a.download=name+".svg";a.click();URL.revokeObjectURL(url); return; }
+  const vb=svg.viewBox.baseVal, scale=2;
+  const img=new Image();
+  const svg64="data:image/svg+xml;base64,"+btoa(unescape(encodeURIComponent(xml)));
+  img.onload=()=>{const c=document.createElement("canvas");c.width=vb.width*scale;c.height=vb.height*scale;const ctx=c.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);ctx.setTransform(scale,0,0,scale,0,0);ctx.drawImage(img,0,0);c.toBlob(b=>{const url=URL.createObjectURL(b);const a=document.createElement("a");a.href=url;a.download=name+".png";a.click();URL.revokeObjectURL(url);});};
+  img.src=svg64;
+}
+
+/* ---------- page dispatch ---------- */
+const PAGES=[pageSetup,pagePlate,pageMeta,pageQC,pageResults,pageStats,pageFC,pageGraphs];
+
+/* ---------- demo & reset ---------- */
+const DEMO_PLATEA = [["A01",24.4026,81],["A02",22.5115,81],["A03",22.5189,81],["A04",23.9484,77],["A05",23.7271,77],["A06",23.3906,78],["A07",22.8256,79],["A08",22.8202,79],["A09",22.858,79],["A10",24.0999,81],["A11",23.7915,81],["A12",23.767,81],["A13",31.4523,81],["A14",31.4015,81],["A15",31.5159,81],["A16",29.0025,83],["A17",28.7772,83],["A18",28.5934,83],["A19",23.2309,79],["A20",23.2939,80],["A21",22.9345,80],["A22","",""],["A23","",""],["A24","",""],["B01",21.6678,81],["B02",21.4956,81],["B03",21.7108,81],["B04",22.557,78],["B05",22.6975,78],["B06",22.7559,78],["B07",22.1637,79],["B08",22.1876,79],["B09",22.0056,79],["B10",20.8003,81],["B11",20.793,81],["B12",20.8478,81],["B13",28.7346,81],["B14",28.718,81],["B15",28.9046,81],["B16",25.3626,83],["B17",25.2755,83],["B18",25.3126,83],["B19",20.7028,80],["B20",20.5275,80],["B21",20.4274,80],["B22","",""],["B23","",""],["B24","",""],["C01",22.0434,81],["C02",21.9875,81],["C03",22.0167,81],["C04",22.8638,78],["C05",22.6764,78],["C06",22.7675,78],["C07",22.244,79],["C08",22.1694,79],["C09",22.1278,79],["C10",22.1717,81],["C11",22.0283,81],["C12",22.1124,81],["C13",29.2616,81],["C14",29.5261,81],["C15",29.4968,81],["C16",25.159,83],["C17",24.8922,83],["C18",25.0528,83],["C19",20.3046,80],["C20",20.4622,80],["C21",20.2935,80],["C22","",""],["C23","",""],["C24","",""],["D01",21.4244,81],["D02",21.3443,81],["D03",21.3702,81],["D04",22.3035,78],["D05",22.4365,78],["D06",22.4305,78],["D07",21.4149,79],["D08",21.417,79],["D09",21.3603,79],["D10",21.1234,81],["D11",21.075,81],["D12",21.2103,81],["D13",27.8486,81],["D14",27.809,81],["D15",27.6861,81],["D16",24.2709,83],["D17",24.162,83],["D18",24.3675,83],["D19",19.7666,80],["D20",20.2613,80],["D21",20.1742,80],["D22","",""],["D23","",""],["D24","",""],["E01",20.7088,81],["E02",20.601,81],["E03",20.6379,81],["E04",21.4119,78],["E05",21.5415,78],["E06",21.5717,78],["E07",20.58,79],["E08",20.3174,79],["E09",20.5076,79],["E10",32.4937,81],["E11",32.1504,81],["E12",32.5885,81],["E13",24.9206,81],["E14",24.8978,81],["E15",25.6312,80],["E16",32.4542,83],["E17",32.2394,83],["E18",32.9748,83],["E19",26.573,80],["E20",26.9077,80],["E21",26.6844,80],["E22","",""],["E23","",""],["E24","",""],["F01",21.3567,81],["F02",21.2824,81],["F03",21.1994,81],["F04",21.8647,78],["F05",21.932,78],["F06",21.7443,78],["F07",21.0644,79],["F08",21.1532,79],["F09",21.1801,79],["F10",33.4954,81],["F11",33.2369,81],["F12",33.4241,82],["F13",25.5271,81],["F14",25.3426,81],["F15",25.5535,81],["F16",36.5855,""],["F17",35.4336,83],["F18",35.6054,83],["F19",29.664,80],["F20",29.8145,80],["F21",29.7753,80],["F22",40.2587,""],["F23","",""],["F24","",""],["G01",22.299,81],["G02",22.5834,81],["G03",22.2957,81],["G04",22.793,78],["G05","",""],["G06",23.0078,78],["G07",22.3294,79],["G08",22.3206,79],["G09",22.0527,79],["G10",32.4663,81],["G11",32.418,81],["G12",32.3395,81],["G13",25.9675,81],["G14",25.9659,81],["G15",25.9498,81],["G16",35.9454,83],["G17",36.6477,83],["G18",35.2405,83],["G19",31.8875,80],["G20",31.8263,80],["G21",32.159,80],["G22","",""],["G23","",""],["G24","",""],["H01",22.4717,81],["H02",22.6322,81],["H03",22.4146,81],["H04",23.0357,78],["H05",22.9703,78],["H06",22.8992,78],["H07",22.5963,79],["H08",22.6608,79],["H09",22.5072,79],["H10",33.3437,81],["H11",33.3729,81],["H12",33.5545,81],["H13",26.1538,81],["H14",26.2811,81],["H15",26.3751,81],["H16","",""],["H17","",""],["H18",38.2521,83],["H19",30.5509,80],["H20",31.0085,80],["H21",30.6165,80],["H22","",""],["H23","",""],["H24","",""],["I01",21.6758,81],["I02",21.3721,81],["I03",21.5616,81],["I04",22.1642,78],["I05",22.0573,78],["I06",22.1696,78],["I07",21.4639,79],["I08",21.278,79],["I09",21.2433,79],["I10",26.9001,81],["I11",26.9774,81],["I12",26.8865,81],["I13",25.8888,81],["I14",25.6703,81],["I15",25.8807,81],["I16",31.7528,83],["I17",31.7226,83],["I18",32.0213,83],["I19",27.2082,80],["I20",27.1475,80],["I21",27.205,80],["I22","",""],["I23","",""],["I24","",""],["J01",21.3328,81],["J02",21.2763,81],["J03",21.0775,81],["J04",21.9467,78],["J05",22.0227,78],["J06",21.7792,78],["J07",21.1544,79],["J08",21.2184,79],["J09",21.3321,79],["J10",25.9755,81],["J11",26.1383,81],["J12",25.9177,81],["J13",25.066,81],["J14",24.8002,81],["J15",25.0558,81],["J16",32.2441,83],["J17",31.5749,83],["J18",31.946,83],["J19",27.4332,80],["J20",27.5462,80],["J21",27.7551,80],["J22","",""],["J23","",""],["J24","",""],["K01",21.9087,81],["K02",21.908,81],["K03",21.8035,81],["K04",22.3593,78],["K05",22.1898,78],["K06",21.9957,78],["K07",21.9243,79],["K08",21.4251,79],["K09",21.4223,79],["K10",27.3534,81],["K11",27.5785,81],["K12",27.3101,81],["K13",26.5912,81],["K14",26.4099,81],["K15",26.3408,81],["K16",32.1002,83],["K17",31.6273,83],["K18",31.8282,83],["K19",26.678,80],["K20",26.394,80],["K21",26.0916,80],["K22","",""],["K23","",""],["K24","",""],["L01",21.3076,81],["L02",21.2235,81],["L03",21.351,81],["L04",21.4395,78],["L05",21.5683,78],["L06",21.2999,78],["L07",21.2316,79],["L08",21.1879,79],["L09",21.177,79],["L10",24.791,81],["L11",24.6513,81],["L12",24.5761,81],["L13",25.1428,81],["L14",25.2203,81],["L15",25.2346,81],["L16",29.2886,83],["L17",29.3695,83],["L18",29.066,83],["L19",24.8247,80],["L20",24.9528,80],["L21",24.9803,80],["L22","",""],["L23","",""],["L24","",""],["M01",21.9896,81],["M02",21.8683,81],["M03",21.9099,81],["M04",22.2158,77],["M05",22.1473,78],["M06",21.6856,78],["M07",21.4397,79],["M08",21.3373,79],["M09",21.2955,79],["M10",31.6824,81],["M11",31.4579,81],["M12",32.0067,81],["M13",25.7856,81],["M14",25.6488,81],["M15",25.7833,81],["M16",31.293,83],["M17",31.6188,83],["M18",31.3619,83],["M19",27.3496,80],["M20",27.261,80],["M21",27.2589,80],["M22","",""],["M23","",""],["M24","",""],["N01",20.9967,81],["N02",20.8381,81],["N03",20.6604,81],["N04",21.2361,78],["N05",21.2929,78],["N06",21.5086,78],["N07",20.5202,79],["N08",20.6115,79],["N09",20.4721,79],["N10",31.3265,81],["N11",31.6037,81],["N12",31.3527,81],["N13",25.1305,81],["N14",24.9772,81],["N15",24.7964,81],["N16",33.4383,83],["N17",33.5971,83],["N18",33.6096,83],["N19",27.9287,80],["N20",28.0081,80],["N21",27.882,80],["N22","",""],["N23","",""],["N24","",""],["O01",21.9746,81],["O02",21.7203,81],["O03",21.8116,81],["O04",21.8564,78],["O05",21.8491,78],["O06",21.7629,78],["O07",21.1747,79],["O08",20.847,79],["O09",20.9662,79],["O10",31.0621,81],["O11",31.2201,81],["O12",31.2669,81],["O13",25.4574,81],["O14",25.6223,81],["O15",25.5968,81],["O16",34.38,83],["O17",35.1845,83],["O18",33.1336,83],["O19",28.4337,80],["O20",28.5886,80],["O21",28.5508,80],["O22","",""],["O23","",""],["O24","",""],["P01",22.1384,81],["P02",21.9659,81],["P03",22.1442,81],["P04",22.1689,78],["P05",22.5756,78],["P06",22.3698,78],["P07",21.8427,79],["P08",21.8488,79],["P09",21.6671,79],["P10",31.2395,81],["P11",31.3951,81],["P12",31.1547,81],["P13",26.0313,81],["P14",25.9641,81],["P15",26.0201,81],["P16",38.0271,83],["P17",36.6481,83],["P18",36.7562,83],["P19",31.0076,80],["P20",38.4261,80],["P21",30.6368,80],["P22","",""],["P23","",""],["P24","",""]];
+function loadDemo(){
+  resetAll(true);
+  S.experiment="SR_pho2_PlateA";
+  S.layoutMode="grid";
+  const wells=DEMO_PLATEA.map(([well,cq,melt])=>({well, row:well[0], col:parseInt(well.slice(1),10), cq:(cq===""?null:cq), melt:(melt===""?null:melt)}));
+  S.rowsN=16;S.cols=24;
+  const plate={name:"PlateA", wells, rowSample:{}};
+  S.plates=[plate];
+  // primers
+  const order=["UbiQ","GAPDH","CP2","IPS1","PHO2","RiEF1a","AM3"]; // PT11 (cols 22-24) never amplified — left unassigned
+  S.primerByCol={}; let c=1; for(const p of order){for(let k=0;k<3;k++){S.primerByCol[c++]=p;}}
+  refreshPrimerList();
+  S.housekeeping=["UbiQ","GAPDH","CP2"];
+  // samples
+  const ids=["NM_c2607-1","NM_c2607-2","NM_c2607-3","NM_c2607-4","NM_c2607-5","NM_c2607-6","NM_c2607-7","NM_c2607-8","NM_c2607-9","NM_c2607-10","NM_c2607-11","NM_c2607-12","NM_c2607-25","NM_c2607-26","NM_c2607-27","NM_c2607-28"];
+  rowLetters(16).forEach((r,i)=>plate.rowSample[r]=ids[i]);
+  // metadata (genotype/condition/inoculation) from the original results tab
+  const md={
+    "NM_c2607-1":["27A","WT","LP-LP_myc-mock","myc"],"NM_c2607-2":["28A","WT","LP-LP_myc-mock","myc"],"NM_c2607-3":["29A","WT","LP-LP_myc-mock","myc"],"NM_c2607-4":["30A","WT","LP-LP_myc-mock","myc"],
+    "NM_c2607-5":["35A","WT","HP-HP_myc-mock","myc"],"NM_c2607-6":["36A","WT","HP-HP_myc-mock","myc"],"NM_c2607-7":["37A","WT","HP-HP_myc-mock","myc"],"NM_c2607-8":["38A","WT","HP-HP_myc-mock","myc"],
+    "NM_c2607-9":["41A","WT","LP-HP_myc-mock","myc"],"NM_c2607-10":["42A","WT","LP-HP_myc-mock","myc"],"NM_c2607-11":["43A","WT","LP-HP_myc-mock","myc"],"NM_c2607-12":["44A","WT","LP-HP_myc-mock","myc"],
+    "NM_c2607-25":["47B","WT","LP-HP_mock-myc","myc"],"NM_c2607-26":["48B","WT","LP-HP_mock-myc","myc"],"NM_c2607-27":["49B","WT","LP-HP_mock-myc","myc"],"NM_c2607-28":["50B","WT","LP-HP_mock-myc","myc"]
+  };
+  S.meta={}; for(const id of ids){const d=md[id];S.meta[id]={name:d[0],genotype:d[1],condition:d[2],inoculation:d[3]};}
+  S.statGroup="condition"; S.gGroup="condition"; S.fcGroup="condition";
+  STEP=1; render();
+}
+function resetAll(quiet){
+  if(!quiet && !confirm("Clear everything and start over?"))return;
+  Object.assign(S,{experiment:"",plates:[],cols:24,rowsN:16,primerByCol:{},primers:[],housekeeping:[],ntcRows:[],excluded:new Set(),meta:{},ctThreshold:0.5,meltTol:1.0,layoutMode:"grid",override:{},mapAssign:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
+  S._paintSample="";S._paintPrimer="";S._anchor=null;
+  S._primerText=null;S._repN=3;S._sPrefix="";S._sStart=1;S._prevPlate=0;
+  S._projId=null;S._projName="";
+  STEP=0; S._view="workflow"; if(!quiet)render();
+}
+
+/* ============================================================
+   PART 3 — projects: save / load / dashboard
+   ============================================================ */
+const PERSIST_KEYS=["experiment","plates","cols","rowsN","primerByCol","primers","housekeeping","ntcRows","meta","ctThreshold","meltTol","layoutMode","override","mapAssign","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
+function serializeProject(){
+  const o={_format:"qpcr-project-v1", savedAt:new Date().toISOString()};
+  for(const k of PERSIST_KEYS) o[k]=S[k];
+  o.excluded=[...S.excluded];
+  return o;
+}
+function restoreProject(o){
+  if(!o||o._format!=="qpcr-project-v1") throw new Error("This doesn't look like a saved qPCR project file.");
+  resetAll(true);
+  for(const k of PERSIST_KEYS){ if(k in o) S[k]=o[k]; }
+  S.excluded=new Set(o.excluded||[]);
+  S._view="workflow"; STEP=1;
+}
+/* ---- localStorage-backed dashboard ---- */
+function lsAvailable(){ try{ localStorage.setItem("__t","1"); localStorage.removeItem("__t"); return true; }catch(e){ return false; } }
+function loadIndex(){ try{ return JSON.parse(localStorage.getItem("qpcr_index")||"[]"); }catch(e){ return []; } }
+function saveIndex(idx){ localStorage.setItem("qpcr_index", JSON.stringify(idx)); }
+function newId(){ return "p"+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+function saveProject(){
+  if(!S.plates.length){ toast("Nothing to save yet — load some data first."); return; }
+  if(!lsAvailable()){ toast("Browser storage is blocked here — use “Download project file” instead."); downloadProjectFile(); return; }
+  let name=S._projName;
+  if(!S._projId){
+    name=prompt("Name this project:", S.experiment||"qPCR analysis");
+    if(name==null) return;
+    S._projId=newId(); S._projName=name;
+  }
+  const data=serializeProject();
+  try{
+    localStorage.setItem("qpcr_project_"+S._projId, JSON.stringify(data));
+    const idx=loadIndex().filter(p=>p.id!==S._projId);
+    idx.unshift({id:S._projId,name:S._projName,savedAt:data.savedAt,nPlates:S.plates.length,nSamples:sampleList().length});
+    saveIndex(idx);
+    toast("Saved “"+S._projName+"”");
+  }catch(e){ toast("Couldn't save to browser (storage full?). Try Download project file."); }
+}
+function touchAutosave(){ if(S._projId && lsAvailable()){ clearTimeout(S._autoT); S._autoT=setTimeout(()=>{ try{ const d=serializeProject(); localStorage.setItem("qpcr_project_"+S._projId, JSON.stringify(d)); const idx=loadIndex().filter(p=>p.id!==S._projId); idx.unshift({id:S._projId,name:S._projName,savedAt:d.savedAt,nPlates:S.plates.length,nSamples:sampleList().length}); saveIndex(idx);}catch(e){} },700); } }
+function openProject(id){
+  try{ const raw=localStorage.getItem("qpcr_project_"+id); if(!raw){toast("Project not found.");return;}
+    restoreProject(JSON.parse(raw)); const idx=loadIndex().find(p=>p.id===id); S._projId=id; S._projName=idx?idx.name:(S.experiment||"project"); render();
+  }catch(e){ toast("Couldn't open: "+e.message); }
+}
+function deleteProject(id){ if(!confirm("Delete this project? This can't be undone."))return; localStorage.removeItem("qpcr_project_"+id); saveIndex(loadIndex().filter(p=>p.id!==id)); if(S._projId===id){S._projId=null;S._projName="";} showDashboard(); }
+function renameProject(id){ const idx=loadIndex(); const p=idx.find(x=>x.id===id); if(!p)return; const nn=prompt("Rename project:",p.name); if(nn==null)return; p.name=nn; saveIndex(idx); if(S._projId===id)S._projName=nn; showDashboard(); }
+function downloadProjectFile(){ const d=serializeProject(); const blob=new Blob([JSON.stringify(d,null,0)],{type:"application/json"}); const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=(S._projName||S.experiment||"qPCR_project").replace(/[^\w.-]+/g,"_")+".qpcr.json"; a.click(); URL.revokeObjectURL(url); }
+function downloadProjectById(id){ const raw=localStorage.getItem("qpcr_project_"+id); if(!raw)return; const p=loadIndex().find(x=>x.id===id); const blob=new Blob([raw],{type:"application/json"}); const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=((p&&p.name)||"qPCR_project").replace(/[^\w.-]+/g,"_")+".qpcr.json"; a.click(); URL.revokeObjectURL(url); }
+function openProjectFile(file){ if(!file)return; const rd=new FileReader(); rd.onload=()=>{ try{ restoreProject(JSON.parse(rd.result)); S._projId=null; S._projName=S.experiment||"imported project"; render(); }catch(e){ toast("Couldn't load file: "+e.message); } }; rd.readAsText(file); }
+function toast(msg){ const el=$("#saveStatus"); if(el){ el.textContent=msg; clearTimeout(S._toastT); S._toastT=setTimeout(()=>{if($("#saveStatus"))$("#saveStatus").textContent="";},3500);} }
+
+function showDashboard(){ S._view="dashboard"; render(); }
+function newAnalysis(){ resetAll(true); S._view="workflow"; STEP=0; render(); }
+function pageDashboard(){
+  const m=$("#main");
+  const has=lsAvailable();
+  const idx=has?loadIndex():[];
+  m.innerHTML=`
+  <div class="pagehead"><div class="eyebrow">Projects</div><h2>Your analyses</h2>
+    <p>Pick up where you left off — reopen a saved analysis and everything stays interactive: change the housekeeping set, re-run stats, re-plot, re-order the axis. Projects are saved in this browser; use project files to move between computers or to back them up.</p></div>
+  <div class="card">
+    <div class="btnrow">
+      <button class="btn primary" onclick="newAnalysis()">+ New analysis</button>
+      <button class="btn" onclick="$('#projFile').click()">Open a project file…</button>
+      <input type="file" id="projFile" accept=".json,.qpcr.json" class="hidden" onchange="openProjectFile(this.files[0])">
+      <button class="btn ghost" onclick="loadDemo()">Load Plate A example</button>
+      ${S.plates.length?`<button class="btn" style="margin-left:auto" onclick="S._view='workflow';render()">← Back to current analysis</button>`:``}
+    </div>
+    ${!has?`<div class="callout warn small" style="margin-top:12px">Browser storage isn't available here (this can happen inside a preview). Your work won't be listed below, but <b>Download project file</b> and <b>Open a project file</b> still work — save a <span class="mono">.qpcr.json</span> and reload it any time.</div>`:``}
+  </div>
+  ${has?`<div class="card">
+    <h3>Saved in this browser</h3>
+    ${idx.length?`<div class="tablewrap"><table><thead><tr><th>Project</th><th>Plates</th><th>Samples</th><th>Last saved</th><th></th></tr></thead><tbody>
+      ${idx.map(p=>`<tr>
+        <td><b>${escapeHTML(p.name)}</b></td>
+        <td class="num">${p.nPlates||''}</td><td class="num">${p.nSamples||''}</td>
+        <td class="small muted">${p.savedAt?new Date(p.savedAt).toLocaleString():''}</td>
+        <td style="white-space:nowrap">
+          <button class="btn small primary" onclick="openProject('${p.id}')">Open</button>
+          <button class="btn small ghost" onclick="downloadProjectById('${p.id}')">Download</button>
+          <button class="btn small ghost" onclick="renameProject('${p.id}')">Rename</button>
+          <button class="btn small ghost" style="color:var(--red)" onclick="deleteProject('${p.id}')">Delete</button>
+        </td></tr>`).join("")}
+    </tbody></table></div>`:`<div class="small muted">No saved projects yet. Start a new analysis, then hit “Save project”.</div>`}
+  </div>`:``}`;
+}
+function escapeHTML(s){ return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+/* ---------- boot ---------- */
+S._view="dashboard";
+render();
+
+</script>
+</body>
+</html>
