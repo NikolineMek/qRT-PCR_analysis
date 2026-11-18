@@ -167,7 +167,8 @@ const S = {
   primers: [],         // ordered unique primer names
   housekeeping: [],    // primer names used as reference
   excluded: new Set(), // "plateName|well" excluded by user
-  meta: {},            // sampleId -> {name,genotype,condition,inoculation}
+  meta: {},            // sampleId -> {name, <field key>: value, …}
+  metaFields: null,    // editable sample-information columns [{key,label}]; see defaultMetaFields()
   ctThreshold: 0.5,
   meltTol: 1.0,
   override: {},          // "plate|well" -> {sample?, primer?}
@@ -186,8 +187,9 @@ const S = {
   bgMap: {},           // genotype -> genetic background (cultivar)
   bgRef: {},           // background -> reference (wild-type) genotype
   fcMode: "group",     // "group" = one control group; "background" = each line vs WT of its own background
-  fcCalCond: "",       // background mode: condition the calibrator WT is taken from ("__same" = sample's own)
-  fcCalInoc: "",       // background mode: inoculation the calibrator WT is taken from ("__any" = any)
+  fcCal: {},           // background mode: per field, which calibrator WT samples to use: "__same" (sample's own value), "__any", or a value
+  fcCalCond: "",       // (old projects) condition setting, read as fcCal.condition
+  fcCalInoc: "",       // (old projects) inoculation setting, read as fcCal.inoculation
   statWithin: [],      // run tests separately within each level of these variables
   rTissue: "",         // long export for R: value for the Tissue column
   rUnderscore: true,   // long export for R: spaces → underscores in names
@@ -360,10 +362,25 @@ function dropByField(){
 }
 function restoreAllSamples(){ S.dropSamples=[]; pageMeta(); setFoot(); touchAutosave(); }
 
+/* ---------- sample-information fields (editable columns) ---------- */
+/* Each field has a stable internal key and a label the user can change. The "genotype" key keeps
+   one special role: genetic background and the "wild type of its own background" fold change are
+   built on it, whatever it is called. "name" and "background" are reserved. */
+function defaultMetaFields(){ return [{key:"genotype",label:"Genotype"},{key:"condition",label:"Condition"},{key:"inoculation",label:"Inoculation"}]; }
+function metaFields(){ if(!Array.isArray(S.metaFields)) S.metaFields=defaultMetaFields(); return S.metaFields; }
+function fieldKeys(){ return metaFields().map(f=>f.key); }
+function hasGenotypeField(){ return fieldKeys().includes("genotype"); }
+function varLabel(v){
+  if(v==="background") return "Background";
+  const f=metaFields().find(x=>x.key===v);
+  return f? (f.label||"(unnamed)") : (v? v[0].toUpperCase()+v.slice(1) : "");
+}
+function newFieldKey(){ let k; do{ k="f_"+Math.random().toString(36).slice(2,8); }while(fieldKeys().includes(k)); return k; }
+
 /* ---------- genetic background (cultivar) per genotype ---------- */
 const WT_RE=/^(wt|wild[\s-]?type)\b[\s_:\-]*(.*)$/i;
 const natCmp=(a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true});
-function allGenotypes(){ return uniq(sampleList().map(s=>(S.meta[s]||{}).genotype||"").filter(Boolean)).sort(natCmp); }
+function allGenotypes(){ if(!hasGenotypeField()) return []; return uniq(sampleList().map(s=>(S.meta[s]||{}).genotype||"").filter(Boolean)).sort(natCmp); }
 function guessBackgrounds(){
   S.bgMap=S.bgMap||{};
   const gs=allGenotypes(), wts=gs.filter(g=>WT_RE.test(g));
@@ -686,17 +703,34 @@ function runStats(){
 
 /* ---------- fold change vs control ---------- */
 /* background mode: which WT samples act as calibrator */
+/* Background mode: for every field other than genotype, which wild-type samples are the calibrator:
+   "__same" = the sample's own value (each value gets its own calibrator), "__any" = pooled,
+   or one fixed value. Defaults match the old Condition / Inoculation behaviour. */
 function fcCalSettings(){
-  const ss=analysisSamples();
-  const conds=uniq(ss.map(s=>(S.meta[s]||{}).condition||"").filter(Boolean));
-  const inocs=uniq(ss.map(s=>(S.meta[s]||{}).inoculation||"").filter(Boolean));
-  let cond=S.fcCalCond; if(cond!=="__same" && !conds.includes(cond)) cond=conds[0]||"__same";
-  let inoc=S.fcCalInoc;
-  if(inoc!=="__any" && !inocs.includes(inoc)){
-    if(inocs.length>1){ const cnt={}; ss.forEach(s=>{const v=(S.meta[s]||{}).inoculation||""; if(v)cnt[v]=(cnt[v]||0)+1;}); inoc=inocs.slice().sort((a,b)=>cnt[b]-cnt[a])[0]; }
-    else inoc="__any";
+  const ss=analysisSamples(); const out=[];
+  S.fcCal=S.fcCal||{};
+  for(const f of metaFields()){
+    if(f.key==="genotype") continue;
+    const levels=uniq(ss.map(s=>(S.meta[s]||{})[f.key]||"").filter(Boolean));   // sample order: the default is the first one
+    if(!levels.length) continue;
+    let v=S.fcCal[f.key];
+    if(v==null||v===""){ if(f.key==="condition") v=S.fcCalCond; else if(f.key==="inoculation") v=S.fcCalInoc; }
+    if(v!=="__same" && v!=="__any" && !levels.includes(v)){
+      if(f.key==="condition") v=levels[0];
+      else if(f.key==="inoculation"){
+        if(levels.length>1){ const cnt={}; ss.forEach(s=>{const x=(S.meta[s]||{})[f.key]||""; if(x)cnt[x]=(cnt[x]||0)+1;}); v=levels.slice().sort((a,b)=>cnt[b]-cnt[a])[0]; }
+        else v="__any";
+      }
+      else v="__same";
+    }
+    out.push({key:f.key, label:f.label, val:v, levels});
   }
-  return {cond,inoc,conds,inocs};
+  return out;
+}
+/* plain-language description of the background-mode calibrator */
+function fcCalText(cal){
+  const parts=cal.map(c=> c.val==="__same"? `the same ${escapeHTML(c.label.toLowerCase())} as each sample` : c.val==="__any"? "" : `${escapeHTML(c.label.toLowerCase())} ${escapeHTML(c.val)}`).filter(Boolean);
+  return parts.length? " at "+parts.join(", ") : "";
 }
 function runFoldChange(){
   const {res,goi}=computeExpression();
@@ -704,12 +738,15 @@ function runFoldChange(){
   const bgMode = S.fcMode==="background";
   let keyOf, isCal, labelOf;
   if(bgMode){
-    const {cond,inoc}=fcCalSettings();
-    keyOf=r=>{const m=meta(r.sample); if(!m.background||!refFor(m.background)) return null; return m.background+"|"+(cond==="__same"?(m.condition||""):cond);};
+    const cal=fcCalSettings(), same=cal.filter(c=>c.val==="__same");
+    // calibrator key: background plus the sample's own value of every "same as the sample" field
+    keyOf=r=>{const m=meta(r.sample); if(!m.background||!refFor(m.background)) return null; return JSON.stringify([m.background,...same.map(c=>m[c.key]||"")]);};
     isCal=r=>{const m=meta(r.sample); if(!m.background||m.genotype!==refFor(m.background)) return false;
-      if(inoc!=="__any" && (m.inoculation||"")!==inoc) return false;
-      if(cond!=="__same" && (m.condition||"")!==cond) return false; return true;};
-    labelOf=k=>{ if(k==null) return ""; const i=k.indexOf("|"), b=k.slice(0,i), c=k.slice(i+1); return `${refFor(b)}${c?" "+c:""}${inoc!=="__any"?" "+inoc:""}`; };
+      for(const c of cal){ if(c.val!=="__same" && c.val!=="__any" && (m[c.key]||"")!==c.val) return false; }
+      return true;};
+    labelOf=k=>{ if(k==null) return ""; const a=JSON.parse(k); let i=1;
+      const parts=cal.map(c=> c.val==="__same"? a[i++] : c.val==="__any"? "" : c.val).filter(Boolean);
+      return [refFor(a[0]),...parts].join(" "); };
   } else {
     const gv=S.fcGroup, ctrl=S.fcControl, wv=S.fcWithin;
     keyOf=r=> wv? (meta(r.sample)[wv]||"(blank)") : "";
@@ -1173,17 +1210,37 @@ function resetOverrides(pi){ const plate=S.plates[pi]; for(const k of Object.key
 function pageMeta(){
   const m=$("#main");
   const samples=sampleList();
-  for(const s of samples){ S.meta[s] ||= {name:"",genotype:"",condition:"",inoculation:""}; }
+  const F=metaFields();
+  for(const s of samples){ S.meta[s] ||= {name:""}; }
   guessBackgrounds(); syncBg();
   const nDropped=samples.filter(isDropped).length;
+  const q=v=>String(v??"").replace(/&/g,"&amp;").replace(/"/g,"&quot;");
+  const js=v=>String(v).replace(/\\/g,"\\\\").replace(/'/g,"\\'");
+  const firstField=F.length?F[0].key:"";
+  const dropF=F.some(f=>f.key===S._dropField)?S._dropField:firstField;
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 3</div><h2>Sample information</h2>
-    <p>What each cDNA is. Genotype, condition and inoculation become the groups you can compare and normalise against. Leave blank any you don't use.</p></div>
+    <p>What each cDNA is. Each column becomes a grouping you can compare and normalise against. Rename, add or remove columns to fit your experiment, and leave blank any you don't use.</p></div>
+  <div class="card">
+    <h3>Columns</h3>
+    <div class="hint">Click a name to rename it. ${hasGenotypeField()?`<b>${escapeHTML(varLabel("genotype"))}</b> is the genotype / line column: genetic background and the “wild type of its own background” fold change are built on it, whatever you call it.`:`There is no genotype column, so genetic background and the “wild type of its own background” fold change are switched off. <a href="#" onclick="restoreGenotypeField();return false">Add it back</a>.`}</div>
+    <div class="row" style="gap:8px;align-items:center">
+      ${F.map((f,i)=>`<div class="tag" style="cursor:default;gap:4px">
+          <input type="text" value="${q(f.label)}" style="width:${Math.max(8,f.label.length+2)}ch;padding:2px 6px;border:1px solid var(--line-soft);border-radius:6px" onchange="renameField('${js(f.key)}',this.value)" title="Rename">
+          ${f.key==="genotype"?`<span class="pill hk" title="Genotype / line column">genotype</span>`:""}
+          <button class="btn small ghost" style="padding:0 4px" title="Move left" ${i?"":"disabled"} onclick="moveField(${i},-1)">◀</button>
+          <button class="btn small ghost" style="padding:0 4px" title="Move right" ${i<F.length-1?"":"disabled"} onclick="moveField(${i},1)">▶</button>
+          <button class="btn small ghost" style="padding:0 4px;color:var(--red)" title="Remove column" onclick="removeField('${js(f.key)}')">✕</button>
+        </div>`).join("")}
+      <input type="text" id="newField" placeholder="New column, e.g. Tissue" style="width:190px" onkeydown="if(event.key==='Enter')addField()">
+      <button class="btn small" onclick="addField()">Add column</button>
+    </div>
+  </div>
   <div class="card">
     <details>
       <summary>Paste a table from Excel</summary>
-      <div class="hint" style="margin-top:10px">Copy cells straight from Excel (including the header row) and paste below. The tool matches columns by name — <span class="mono">cDNA</span>, <span class="mono">Sample</span>/name, <span class="mono">Genotype</span>, <span class="mono">Condition</span>/treatment, <span class="mono">Inoculation</span> — and matches rows by cDNA if that column is present, otherwise top-to-bottom in the order below. Your typed entries stay unless the pasted table overwrites them.</div>
-      <textarea id="metaPaste" rows="5" placeholder="cDNA&#9;Genotype&#9;Condition&#9;Inoculation&#10;NM_c2607-1&#9;WT&#9;LP&#9;myc&#10;..."></textarea>
+      <div class="hint" style="margin-top:10px">Copy cells straight from Excel (including the header row) and paste below. Columns are matched by name to the columns above (plus <span class="mono">cDNA</span> and <span class="mono">Sample</span>/name); a header that matches none of them is added as a new column. Rows are matched by cDNA if that column is present, otherwise top-to-bottom in the order below. Your typed entries stay unless the pasted table overwrites them.</div>
+      <textarea id="metaPaste" rows="5" placeholder="cDNA&#9;${F.map(f=>q(f.label)).join("&#9;")}&#10;NM_c2607-1&#9;…"></textarea>
       <div class="btnrow"><button class="btn small primary" onclick="applyMetaPaste()">Apply pasted table</button><span id="pasteMsg" class="small muted"></span></div>
     </details>
   </div>
@@ -1194,28 +1251,56 @@ function pageMeta(){
       ${nDropped?`<button class="btn small ghost" onclick="restoreAllSamples()">Include all samples</button>`:""}
     </div>
     <div class="hint" style="margin-bottom:10px">Untick <b>Use</b> to leave a sample out of Results, Statistics, Fold change and Graphs, e.g. a mock that shouldn't sit in a genotype group. Its wells stay in the project and in Check &amp; exclude, so you can bring it back at any time.</div>
-    <div class="row" style="align-items:flex-end;gap:8px;margin-bottom:12px">
+    ${F.length?`<div class="row" style="align-items:flex-end;gap:8px;margin-bottom:12px">
       <div class="field" style="width:150px;margin:0"><label>Leave out all where</label>
-        <select id="dropField" onchange="(function(f){const vals=uniq(sampleList().map(s=>(S.meta[s]||{})[f]||'')).filter(Boolean).sort(natCmp);$('#dropValue').innerHTML=vals.map(v=>'<option>'+escapeHTML(v)+'</option>').join('');})(this.value)">
-          ${["inoculation","genotype","condition"].map(f=>`<option value="${f}">${varLabel(f)}</option>`).join("")}</select></div>
+        <select id="dropField" onchange="S._dropField=this.value;pageMeta()">
+          ${F.map(f=>`<option value="${q(f.key)}" ${f.key===dropF?"selected":""}>${escapeHTML(f.label)}</option>`).join("")}</select></div>
       <div class="field" style="width:170px;margin:0"><label>is</label>
-        <select id="dropValue">${uniq(samples.map(s=>(S.meta[s]||{}).inoculation||"")).filter(Boolean).sort(natCmp).map(v=>`<option>${escapeHTML(v)}</option>`).join("")}</select></div>
+        <select id="dropValue">${uniq(samples.map(s=>(S.meta[s]||{})[dropF]||"")).filter(Boolean).sort(natCmp).map(v=>`<option>${escapeHTML(v)}</option>`).join("")}</select></div>
       <button class="btn small" onclick="dropByField()">Leave out</button>
-    </div>
+    </div>`:""}
     <div class="tablewrap">
-    <table><thead><tr><th style="width:40px">Use</th><th>cDNA</th><th>Sample name</th><th>Genotype</th><th>Condition</th><th>Inoculation</th></tr></thead><tbody>
+    <table><thead><tr><th style="width:40px">Use</th><th>cDNA</th><th>Sample name</th>${F.map(f=>`<th>${escapeHTML(f.label)}</th>`).join("")}</tr></thead><tbody>
     ${samples.map(s=>`<tr${isDropped(s)?' class="dropped"':''}>
-      <td><input type="checkbox" ${isDropped(s)?'':'checked'} title="${isDropped(s)?'Left out of analysis — tick to include':'Included — untick to leave out'}" onchange="toggleDropSample('${s.replace(/'/g,"\\'")}')"></td>
-      <td class="mono">${s}</td>
-      <td><input type="text" value="${(S.meta[s].name||'').replace(/"/g,'&quot;')}" style="width:110px;padding:4px 6px" oninput="editMeta('${s}','name',this.value)"></td>
-      <td><input type="text" value="${(S.meta[s].genotype||'').replace(/"/g,'&quot;')}" style="width:110px;padding:4px 6px" oninput="editMeta('${s}','genotype',this.value)"></td>
-      <td><input type="text" value="${(S.meta[s].condition||'').replace(/"/g,'&quot;')}" style="width:140px;padding:4px 6px" oninput="editMeta('${s}','condition',this.value)"></td>
-      <td><input type="text" value="${(S.meta[s].inoculation||'').replace(/"/g,'&quot;')}" style="width:110px;padding:4px 6px" oninput="editMeta('${s}','inoculation',this.value)"></td>
+      <td><input type="checkbox" ${isDropped(s)?'':'checked'} title="${isDropped(s)?'Left out of analysis — tick to include':'Included — untick to leave out'}" onchange="toggleDropSample('${js(s)}')"></td>
+      <td class="mono">${escapeHTML(s)}</td>
+      <td><input type="text" value="${q(S.meta[s].name||'')}" style="width:110px;padding:4px 6px" oninput="editMeta('${js(s)}','name',this.value)"></td>
+      ${F.map(f=>`<td><input type="text" value="${q(S.meta[s][f.key]||'')}" style="width:${f.key==="condition"?140:120}px;padding:4px 6px" oninput="editMeta('${js(s)}','${js(f.key)}',this.value)"></td>`).join("")}
     </tr>`).join("")}
     </tbody></table></div>
   </div>
   ${bgCard()}`;
 }
+/* column management */
+function addField(label){
+  const el=$("#newField"); label=(label!=null?label:(el?el.value:"")).trim();
+  if(!label) return;
+  if(metaFields().some(f=>f.label.toLowerCase()===label.toLowerCase())){ alert(`There is already a column called “${label}”.`); return; }
+  metaFields().push({key:newFieldKey(), label});
+  rerenderKeepingPlace(pageMeta); touchAutosave();
+}
+function renameField(key,label){
+  label=(label||"").trim(); const f=metaFields().find(x=>x.key===key); if(!f) return;
+  if(!label){ pageMeta(); return; }
+  if(metaFields().some(x=>x!==f && x.label.toLowerCase()===label.toLowerCase())){ alert(`There is already a column called “${label}”.`); pageMeta(); return; }
+  f.label=label; rerenderKeepingPlace(pageMeta); setFoot(); touchAutosave();
+}
+function moveField(i,d){ const F=metaFields(), j=i+d; if(j<0||j>=F.length) return; [F[i],F[j]]=[F[j],F[i]]; rerenderKeepingPlace(pageMeta); touchAutosave(); }
+function removeField(key){
+  const f=metaFields().find(x=>x.key===key); if(!f) return;
+  const n=Object.values(S.meta).filter(m=>m&&m[key]).length;
+  const extra = key==="genotype"? " Genetic background and the “wild type of its own background” fold change need this column, so they will be switched off." : "";
+  if(!confirm(`Remove the column “${f.label}”${n?` and the ${n} value${n>1?"s":""} in it`:""}?${extra}`)) return;
+  S.metaFields=metaFields().filter(x=>x.key!==key);
+  for(const m of Object.values(S.meta)) if(m) delete m[key];
+  if(S.fcCal) delete S.fcCal[key];
+  S.statWithin=(S.statWithin||[]).filter(v=>v!==key);
+  if(S.fcWithin===key) S.fcWithin="";
+  if(S.gGroup2===key) S.gGroup2="";
+  S.gOrder=[];
+  rerenderKeepingPlace(pageMeta); setFoot(); touchAutosave();
+}
+function restoreGenotypeField(){ if(!hasGenotypeField()){ metaFields().unshift({key:"genotype",label:"Genotype"}); } pageMeta(); touchAutosave(); }
 function bgCard(){
   const gs=allGenotypes(); if(!gs.length) return "";
   const opts=uniq([...bgList(), ...gs.filter(g=>WT_RE.test(g)).map(g=>(g.match(WT_RE)[2]||"").trim()).filter(Boolean)]);
@@ -1224,7 +1309,7 @@ function bgCard(){
   return `<div class="card">
     <h3>Genetic background</h3>
     <div class="hint">The cultivar each genotype is in. Fold change can then compare every line with the wild type of its own background, and statistics can be run separately within each background.</div>
-    <table style="width:auto"><thead><tr><th>Genotype</th><th>Background</th><th class="num">Samples</th></tr></thead><tbody>
+    <table style="width:auto"><thead><tr><th>${escapeHTML(varLabel("genotype"))}</th><th>Background</th><th class="num">Samples</th></tr></thead><tbody>
       ${gs.map(g=>{const b=(S.bgMap||{})[g]||""; const ge=g.replace(/\\/g,"\\\\").replace(/'/g,"\\'"); return `<tr><td>${escapeHTML(g)}</td><td>
         <select onchange="setBg('${ge}',this.value)" style="padding:4px 6px;min-width:150px">
           <option value="" ${!b?'selected':''}>— choose —</option>
@@ -1244,14 +1329,19 @@ function applyMetaPaste(){
   const delim = lines[0].includes("\t")?"\t":(lines[0].includes(",")?",":"\t");
   const rows=lines.map(l=>l.split(delim).map(c=>c.trim()));
   const header=rows[0].map(h=>h.toLowerCase());
-  // map each column to a field
-  const colField=header.map(h=>{
-    if(/cdna|c-?dna|^id$/.test(h)) return "cdna";
-    if(/genotype|geno|line/.test(h)) return "genotype";
-    if(/condition|treatment|nutrient|nut|phosphate|^p$/.test(h)) return "condition";
-    if(/inoculation|inoc|myc|coloni/.test(h)) return "inoculation";
-    if(/sample.?name|^name$|^sample$/.test(h)) return "name";
-    return null;
+  // map each column to a field: cDNA / name, then an existing column by its name,
+  // then the usual synonyms for the default columns; anything else becomes a new column
+  const F=metaFields();
+  const syn={genotype:/genotype|geno|line/, condition:/condition|treatment|nutrient|nut|phosphate|^p$/, inoculation:/inoculation|inoc|myc|coloni/};
+  const added=[];
+  const colField=header.map((h,ci)=>{
+    if(!h) return null;
+    if(/^(cdna|c-?dna|id)$/.test(h)) return "cdna";
+    if(/^(sample.?name|name|sample)$/.test(h)) return "name";
+    const byLabel=F.find(f=>f.label.toLowerCase()===h); if(byLabel) return byLabel.key;
+    for(const f of F){ if(syn[f.key] && syn[f.key].test(h)) return f.key; }
+    if(/cdna/.test(h)) return "cdna";
+    const nf={key:newFieldKey(), label:rows[0][ci]}; F.push(nf); added.push(nf.label); return nf.key;
   });
   const hasHeader = colField.some(Boolean);
   const dataRows = hasHeader? rows.slice(1): rows;
@@ -1262,25 +1352,24 @@ function applyMetaPaste(){
     let sid;
     if(cdnaCol>=0){ sid = r[cdnaCol]; if(!samples.includes(sid)){ if(r.join("").trim())unmatched.push(sid||"(row "+(i+1)+")"); return; } }
     else { sid = samples[i]; if(!sid) return; }
-    S.meta[sid] ||= {name:"",genotype:"",condition:"",inoculation:""};
+    S.meta[sid] ||= {name:""};
     colField.forEach((f,ci)=>{ if(f&&f!=="cdna"&&r[ci]!=null&&r[ci]!=="") S.meta[sid][f]=r[ci]; });
-    // if no header could be mapped, assume order: [cdna?] name genotype condition inoculation — best effort
     matched++;
   });
   if(!hasHeader){
-    msg.textContent="No column names recognised — paste with a header row (cDNA, Genotype, Condition, Inoculation).";
+    msg.textContent="No header row found — paste with a header row (cDNA, then your column names).";
     return;
   }
-  msg.textContent=`Matched ${matched} sample${matched!==1?"s":""}` + (unmatched.length?` · ${unmatched.length} unmatched (${unmatched.slice(0,3).join(", ")}${unmatched.length>3?"…":""})`:"");
+  const addTxt = added.length? ` · added column${added.length>1?"s":""} ${added.join(", ")}` : "";
+  msg.textContent=`Matched ${matched} sample${matched!==1?"s":""}`+addTxt + (unmatched.length?` · ${unmatched.length} unmatched (${unmatched.slice(0,3).join(", ")}${unmatched.length>3?"…":""})`:"");
   render();
-  setTimeout(()=>{const mm=$("#pasteMsg"); if(mm)mm.textContent=`Matched ${matched} sample${matched!==1?"s":""}`+(unmatched.length?` · ${unmatched.length} unmatched`:"");},0);
+  setTimeout(()=>{const mm=$("#pasteMsg"); if(mm)mm.textContent=`Matched ${matched} sample${matched!==1?"s":""}`+addTxt+(unmatched.length?` · ${unmatched.length} unmatched`:"");},0);
 }
 function copyDownMeta(){
   const samples=sampleList(); if(!samples.length)return;
-  const first=S.meta[samples[0]];
-  for(const s of samples){ S.meta[s]={...first}; S.meta[s].name=S.meta[s].name; }
-  // keep names per-sample blank-safe: only copy the categorical fields
-  for(let i=1;i<samples.length;i++){ const s=samples[i]; S.meta[s]={name:S.meta[s].name||"",genotype:first.genotype,condition:first.condition,inoculation:first.inoculation}; }
+  const first=S.meta[samples[0]]||{};
+  // copy every column except the per-sample name
+  for(let i=1;i<samples.length;i++){ const m=(S.meta[samples[i]] ||= {name:""}); for(const k of fieldKeys()) m[k]=first[k]||""; }
   render();
 }
 
@@ -1410,12 +1499,12 @@ function pageResults(){
     </div>
     ${fl?`<div class="small muted" style="margin:-4px 0 10px">Grey italic values were set to the floor (${fmtFloor()}).</div>`:""}
     <div class="tablewrap"><table><thead>
-      <tr><th rowspan="2">cDNA</th><th rowspan="2">Sample</th><th rowspan="2">Genotype</th><th rowspan="2">Condition</th><th rowspan="2">Inoculation</th><th class="num" rowspan="2" title="−log2 of the geometric mean of housekeeping 2^−Ct">Reference Ct</th>
+      <tr><th rowspan="2">cDNA</th><th rowspan="2">Sample</th>${metaFields().map(f=>`<th rowspan="2">${escapeHTML(f.label)}</th>`).join("")}<th class="num" rowspan="2" title="−log2 of the geometric mean of housekeeping 2^−Ct">Reference Ct</th>
         ${goi.map(g=>`<th class="num" colspan="${fl?3:2}" style="text-align:center;border-bottom:1px solid var(--line)">${g}</th>`).join("")}</tr>
       <tr>${goi.map(()=>`<th class="num">−ΔCt</th><th class="num">2^−ΔCt</th>${fl?`<th class="num">2^(40−Ct)/10</th>`:""}`).join("")}</tr>
     </thead><tbody>
     ${res.map(r=>{const mt=S.meta[r.sample]||{};const noRef=r.noRef;return `<tr class="${noRef?'dropped':''}">
-      <td class="mono">${r.sample}</td><td>${mt.name||''}</td><td>${mt.genotype||''}</td><td>${mt.condition||''}</td><td>${mt.inoculation||''}</td>
+      <td class="mono">${r.sample}</td><td>${escapeHTML(mt.name||'')}</td>${metaFields().map(f=>`<td>${escapeHTML(mt[f.key]||'')}</td>`).join("")}
       <td class="num">${refCell(r)}</td>
       ${goi.map(g=>{const c=r[g+'__nd']?'num nd':'num'; const tt=r[g+'__nd']==='nd'?' title="No usable wells, set to the floor"':(r[g+'__nd']==='below'?' title="Detected below the floor, raised to the floor"':''); const ex=r[g+'__expr']; return `<td class="${c}"${tt}>${fmt(r[g+'__ndct'])}</td><td class="${c}"${tt}>${isNum(ex)&&ex>0&&ex<0.0001?ex.toExponential(1):fmt(ex,4)}</td>${fl?`<td class="${c}"${tt}>${fmt(r[g+'__paper'],r[g+'__paper']>=100?0:2)}</td>`:""}`;}).join("")}
     </tr>`}).join("")}
@@ -1438,7 +1527,8 @@ function exportForR(){
   const sig=v=>isNum(v)? Number(v.toPrecision(8)) : "NA";
   const ref="geomean_"+S.housekeeping.join("_");
   const anyBg=analysisSamples().some(s=>(S.meta[s]||{}).background);
-  const head=["Tissue","Sample_Nb","Genotype","Pi_condition","Inoc","Gene","deltaCq","deltadeltaCq","FC"];
+  const tissueCol=!rHasTissueField();
+  const head=[...(tissueCol?["Tissue"]:[]),"Sample_Nb",...metaFields().map(rColName),"Gene","deltaCq","deltadeltaCq","FC"];
   if(ce.floorOn) head.push("Expr_2pow40minusCt_div10");
   head.push("Status","Calibrator","Reference","cDNA"); if(anyBg) head.push("Background");
   const rows=[head];
@@ -1446,7 +1536,7 @@ function exportForR(){
     const m=S.meta[r.sample]||{}, f=fcBy[r.sample]||{};
     const nd=r[g+"__nd"], dct=r[g+"__dct"], rel=f[g+"__rel"];
     const status= nd==="nd"?"not_detected_floor" : nd==="below"?"below_floor" : isNum(dct)?"detected" : r[g+"__nowells"]?"not_detected" : "no_data";
-    const row=[u(S.rTissue), u(m.name||r.sample), u(m.genotype), u(m.condition), u(m.inoculation), g,
+    const row=[...(tissueCol?[u(S.rTissue)]:[]), u(m.name||r.sample), ...metaFields().map(f=>u(m[f.key])), g,
       num(dct,6), isNum(rel)? round(-rel,6) : "NA", sig(f[g+"__fc"])];
     if(ce.floorOn) row.push(sig(r[g+"__paper"]));
     row.push(status, isNum(rel)? u(fc.labelOf(f.calKey)) : "NA", ref, r.sample); if(anyBg) row.push(u(m.background));
@@ -1454,12 +1544,24 @@ function exportForR(){
   } }
   downloadCSV((S.experiment||"qPCR")+"_long_for_R.csv",rows);
 }
+/* column name in the long R export: the default columns keep their original names
+   (Genotype, Pi_condition, Inoc) as long as they aren't renamed, so existing R scripts still work */
+function rColName(f){
+  const legacy={genotype:["Genotype","Genotype"],condition:["Condition","Pi_condition"],inoculation:["Inoculation","Inoc"]}[f.key];
+  if(legacy && f.label===legacy[0]) return legacy[1];
+  const nm=String(f.label).trim().replace(/[^A-Za-z0-9_.]+/g,"_").replace(/^_+|_+$/g,"")||f.key;
+  // don't collide with the export's own columns (a column called Tissue replaces the fixed one)
+  const fixed=["sample_nb","gene","deltacq","deltadeltacq","fc","status","calibrator","reference","cdna","background","expr_2pow40minusct_div10"];
+  return fixed.includes(nm.toLowerCase())? nm+"_info" : nm;
+}
+/* does a sample-information column take the place of the fixed Tissue column? */
+function rHasTissueField(){ return metaFields().some(f=>rColName(f).toLowerCase()==="tissue"); }
 function rExportCard(){
   return `<div class="card">
     <h3>Export for R</h3>
-    <div class="hint" style="max-width:76ch">One row per plant per gene, ready for <span class="mono">read.csv()</span> and ggplot (<span class="mono">facet_wrap(~Gene)</span>). Columns: Tissue, Sample_Nb, Genotype, Pi_condition, Inoc, Gene, deltaCq (gene − reference Ct), deltadeltaCq (deltaCq − calibrator mean), FC (2^−deltadeltaCq), then Status, Calibrator, Reference and cDNA. The calibrator follows the settings above. Missing values are written as NA; the Status column says why.</div>
+    <div class="hint" style="max-width:76ch">One row per plant per gene, ready for <span class="mono">read.csv()</span> and ggplot (<span class="mono">facet_wrap(~Gene)</span>). Columns: ${rHasTissueField()?"":"Tissue, "}Sample_Nb, ${metaFields().map(f=>escapeHTML(rColName(f))).join(", ")}${metaFields().length?",":""} Gene, deltaCq (gene − reference Ct), deltadeltaCq (deltaCq − calibrator mean), FC (2^−deltadeltaCq), then Status, Calibrator, Reference and cDNA. The calibrator follows the settings above. Missing values are written as NA; the Status column says why.</div>
     <div class="row" style="align-items:flex-end">
-      <div class="field" style="width:160px;margin-bottom:0"><label>Tissue <span class="note">fills the Tissue column</span></label><input type="text" value="${escapeHTML(S.rTissue||"")}" placeholder="e.g. Root" oninput="S.rTissue=this.value"></div>
+      ${rHasTissueField()?`<div class="small muted" style="margin-bottom:8px;max-width:30ch">Tissue comes from your Tissue column on the Sample information step.</div>`:`<div class="field" style="width:160px;margin-bottom:0"><label>Tissue <span class="note">fills the Tissue column</span></label><input type="text" value="${escapeHTML(S.rTissue||"")}" placeholder="e.g. Root" oninput="S.rTissue=this.value"></div>`}
       <label class="tag ${S.rUnderscore?'on':''}" style="margin-bottom:0"><input type="checkbox" ${S.rUnderscore?'checked':''} onchange="S.rUnderscore=this.checked;this.parentNode.classList.toggle('on',this.checked)"> Spaces → underscores (WT_TNG67)</label>
       <button class="btn primary small" onclick="exportForR();touchAutosave()">Download long CSV for R</button>
     </div>
@@ -1471,12 +1573,12 @@ function exportResults(){
   const multi=S.plates.length>1, pls=S.plates.map(pl=>pl.name);
   const ce=computeExpression();
   // reference Ct: one column per plate when there are several (normalisation is within plate)
-  const head=["cDNA","Sample","Genotype","Condition","Inoculation",...(multi? pls.map(pn=>"refCt_"+pn) : ["geomean_Ct","n_HK"])];
+  const head=["cDNA","Sample",...metaFields().map(f=>f.label),...(multi? pls.map(pn=>"refCt_"+pn) : ["geomean_Ct","n_HK"])];
   goi.forEach(g=>{head.push(g+"_negDCt",g+"_DCt",g+"_expr_2negDCt"); if(floorOn) head.push(g+"_expr_2pow40minusCt_div10",g+"_status");});
   const rows=[head];
   for(const r of res){const mt=S.meta[r.sample]||{};
     const pn0=pls[0];
-    const row=[r.sample,mt.name||"",mt.genotype||"",mt.condition||"",mt.inoculation||"",
+    const row=[r.sample,mt.name||"",...metaFields().map(f=>mt[f.key]||""),
       ...(multi? pls.map(pn=>round((r.refs||{})[pn],4)) : [round(r.geoCt,4), isNum(r.geoCt)?(ce.hkOn[pn0]||[]).length:""])];
     goi.forEach(g=>{row.push(round(r[g+"__ndct"],6),round(r[g+"__dct"],6),round(r[g+"__expr"],10)); if(floorOn) row.push(round(r[g+"__paper"],6), isNum(r[g+"__ndct"])?ndLabel(r[g+"__nd"]):"");});
     rows.push(row);
@@ -1487,11 +1589,10 @@ function exportResults(){
 /* ---------- Step 5: Statistics ---------- */
 function metaVars(){
   syncBg(); const ss=analysisSamples();
-  const v=["genotype","condition","inoculation"].filter(v=>ss.some(s=>(S.meta[s]||{})[v]));
-  if(uniq(ss.map(s=>(S.meta[s]||{}).background).filter(Boolean)).length>=2) v.splice(1,0,"background");
+  const v=fieldKeys().filter(v=>ss.some(s=>(S.meta[s]||{})[v]));
+  if(uniq(ss.map(s=>(S.meta[s]||{}).background).filter(Boolean)).length>=2){ const gi=v.indexOf("genotype"); v.splice(gi>=0?gi+1:0,0,"background"); }
   return v;
 }
-const varLabel=v=>v[0].toUpperCase()+v.slice(1);
 function pageStats(){
   const m=$("#main");
   const vars=metaVars();
@@ -1527,7 +1628,7 @@ function withinTags(exclude,rerender){
   return `<div class="row" style="align-items:center;gap:6px;margin:0 0 10px">
     <span class="small" style="font-weight:600;color:var(--ink-soft);margin-right:2px">Test separately for each:</span>
     ${vars.map(v=>`<label class="tag ${on.has(v)?'on':''}" style="margin:0"><input type="checkbox" ${on.has(v)?'checked':''} onchange="toggleStatWithin('${v}',${rerender})"> ${varLabel(v)}</label>`).join("")}
-    <span class="small muted">${on.size?"Groups are only compared within the same "+[...on].filter(v=>vars.includes(v)).join(" × ")+".":"All groups are compared with each other."}</span>
+    <span class="small muted">${on.size?"Groups are only compared within the same "+[...on].filter(v=>vars.includes(v)).map(v=>escapeHTML(varLabel(v).toLowerCase())).join(" × ")+".":"All groups are compared with each other."}</span>
   </div>`;
 }
 function renderStatsTables(out){
@@ -1541,7 +1642,7 @@ function renderStatsTables(out){
             ${b.method==="KW"?`<div><div class="k">df</div><div class="v">${b.df}</div></div>`:""}
             <div><div class="k">p-value${b.exact?" (exact)":""}</div><div class="v" style="color:${b.p<S.alpha?'var(--moss)':'var(--ink)'}">${fmtP(b.p)}</div></div></div>`);
       if(!b.names.length) return head;
-      return head+`<table style="width:auto"><thead><tr><th>${S.statGroup}</th><th class="num">n</th>${S.ndFloor?`<th class="num">at floor</th>`:""}<th class="num">mean −ΔCt</th><th class="num">mean expr</th><th>group</th></tr></thead><tbody>
+      return head+`<table style="width:auto"><thead><tr><th>${escapeHTML(varLabel(S.statGroup))}</th><th class="num">n</th>${S.ndFloor?`<th class="num">at floor</th>`:""}<th class="num">mean −ΔCt</th><th class="num">mean expr</th><th>group</th></tr></thead><tbody>
       ${b.names.map(n=>`<tr><td>${escapeHTML(n)}</td><td class="num">${b.n[n]}</td>${S.ndFloor?`<td class="num">${(b.ndn||{})[n]||0}</td>`:""}<td class="num">${fmt(b.gmean[n])}</td><td class="num">${fmt(b.gexpr[n],3)}</td><td class="let">${b.letters[n]||""}</td></tr>`).join("")}
       </tbody></table>`;
     }).join("");
@@ -1584,7 +1685,7 @@ function jitterSVG(o){
 function exportStats(){
   const out=runStats();
   const within=out.length?out[0].within:[];
-  const rows=[["gene",...(within.length?[within.join("_x_")]:[]),"group","n","n_at_floor","mean_negDCt","mean_expr","letter","test","statistic","df","p"]];
+  const rows=[["gene",...(within.length?[within.map(varLabel).join("_x_")]:[]),"group","n","n_at_floor","mean_negDCt","mean_expr","letter","test","statistic","df","p"]];
   for(const o of out){ for(const b of o.blocks){
     const tname=b.method==="MW"?(b.exact?"Mann-Whitney (exact)":"Mann-Whitney (normal approx.)"):(b.method==="KW"?"Kruskal-Wallis + Dunn ("+S.correction+")":"none (one group)");
     b.names.forEach(n=>rows.push([o.gene,...(within.length?[b.block]:[]),n,b.n[n],(b.ndn||{})[n]||0,round(b.gmean[n],4),round(b.gexpr[n],6),b.letters[n]||"",tname,round(b.stat,4),b.df??"",round(b.p,6)]));
@@ -1599,6 +1700,7 @@ function pageFC(){
   if(!vars.includes(S.fcGroup))S.fcGroup=vars[0]||"genotype";
   const levels=uniq(analysisSamples().map(s=>(S.meta[s]||{})[S.fcGroup]).filter(Boolean));
   if(!levels.includes(S.fcControl)) S.fcControl = levels.find(l=>/wt|wild/i.test(l))||levels[0]||"";
+  if(!hasGenotypeField()) S.fcMode="group";
   const bgMode=S.fcMode==="background";
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 7</div><h2>Fold change vs control</h2>
@@ -1608,7 +1710,7 @@ function pageFC(){
       <div class="field" style="width:270px"><label>Compare each sample with</label>
         <select onchange="S.fcMode=this.value;pageFC()">
           <option value="group" ${!bgMode?'selected':''}>One control group</option>
-          <option value="background" ${bgMode?'selected':''}>Wild type of its own background</option></select></div>
+          ${hasGenotypeField()?`<option value="background" ${bgMode?'selected':''}>Wild type of its own background</option>`:""}</select></div>
       ${bgMode? fcBgFields() : `
       <div class="field" style="width:170px"><label>Control grouping</label>
         <select onchange="S.fcGroup=this.value;pageFC()">${vars.map(v=>`<option value="${v}" ${v===S.fcGroup?'selected':''}>${varLabel(v)}</option>`).join("")}</select></div>
@@ -1620,35 +1722,34 @@ function pageFC(){
           ${vars.filter(v=>v!==S.fcGroup).map(v=>`<option value="${v}" ${v===S.fcWithin?'selected':''}>${varLabel(v)}</option>`).join("")}</select></div>`}
       <button class="btn primary small" style="margin-bottom:12px" onclick="exportFC()">Download CSV</button>
     </div>
-    ${bgMode? fcBgSummary() : (S.fcWithin?`<div class="callout info small">Each sample is compared to <b>${S.fcControl}</b> within its own ${S.fcWithin} — so e.g. an LP sample is normalised to LP control, not to control pooled across conditions.</div>`:`<div class="callout warn small">Comparing every sample to <b>${S.fcControl}</b> pooled across the whole experiment. If your control spans several conditions, set “Normalise within” so each sample uses its matching control.</div>`)}
+    ${bgMode? fcBgSummary() : (S.fcWithin?`<div class="callout info small">Each sample is compared to <b>${S.fcControl}</b> within its own ${escapeHTML(varLabel(S.fcWithin).toLowerCase())} — so e.g. an LP sample is normalised to LP control, not to control pooled across conditions.</div>`:`<div class="callout warn small">Comparing every sample to <b>${S.fcControl}</b> pooled across the whole experiment. If your control spans several conditions, set “Normalise within” so each sample uses its matching control.</div>`)}
   </div>
   ${rExportCard()}
   <div class="card" id="fcOut"></div>`;
   renderFC();
 }
 function fcBgFields(){
-  const {cond,inoc,conds,inocs}=fcCalSettings();
-  return `${conds.length?`<div class="field" style="width:190px"><label>Wild type at condition</label>
-      <select onchange="S.fcCalCond=this.value;pageFC()">
-        ${conds.map(c=>`<option value="${escapeHTML(c)}" ${c===cond?'selected':''}>${escapeHTML(c)}</option>`).join("")}
-        <option value="__same" ${cond==="__same"?'selected':''}>Same as the sample</option></select></div>`:""}
-    ${inocs.length>1?`<div class="field" style="width:170px"><label>Wild type inoculation</label>
-      <select onchange="S.fcCalInoc=this.value;pageFC()">
-        ${inocs.map(c=>`<option value="${escapeHTML(c)}" ${c===inoc?'selected':''}>${escapeHTML(c)}</option>`).join("")}
-        <option value="__any" ${inoc==="__any"?'selected':''}>Any</option></select></div>`:""}`;
+  return fcCalSettings().map(c=>{
+    const k=c.key.replace(/'/g,"\\'");
+    return `<div class="field" style="width:190px"><label>Wild type ${escapeHTML(c.label.toLowerCase())}</label>
+      <select onchange="S.fcCal=S.fcCal||{};S.fcCal['${k}']=this.value;pageFC()">
+        ${c.levels.map(v=>`<option value="${escapeHTML(v)}" ${v===c.val?'selected':''}>${escapeHTML(v)}</option>`).join("")}
+        <option value="__same" ${c.val==="__same"?'selected':''}>Same as the sample</option>
+        <option value="__any" ${c.val==="__any"?'selected':''}>Any (pooled)</option></select></div>`;
+  }).join("");
 }
 function fcBgSummary(){
   syncBg();
   const bgs=bgList();
   if(!bgs.length) return `<div class="callout warn small">No genetic backgrounds are set yet. Assign each genotype a background on the <a href="#" onclick="STEP=2;render();return false">Sample information</a> step.</div>`;
-  const {cond,inoc}=fcCalSettings();
+  const cal=fcCalSettings(), same=cal.filter(c=>c.val==="__same");
   const fc=runFoldChange();
   const ss=analysisSamples();
   const noBg=uniq(ss.filter(s=>!(S.meta[s]||{}).background).map(s=>(S.meta[s]||{}).genotype||"(blank)"));
   const rowsHtml=bgs.map(b=>{
     const gs=genotypesIn(b), ref=refFor(b);
-    const keys=Object.keys(fc.calN).filter(k=>k.startsWith(b+"|"));
-    const nTxt=keys.length? keys.map(k=>`${fc.calN[k]}${cond==="__same"?` at ${escapeHTML(k.slice(b.length+1)||"—")}`:""}`).join(", ") : "0";
+    const keys=Object.keys(fc.calN).filter(k=>JSON.parse(k)[0]===b);
+    const nTxt=keys.length? keys.map(k=>`${fc.calN[k]}${same.length?` at ${escapeHTML(JSON.parse(k).slice(1).map(x=>x||"—").join(", "))}`:""}`).join("; ") : "0";
     const bq=b.replace(/\\/g,"\\\\").replace(/'/g,"\\'");
     return `<tr><td><b>${escapeHTML(b)}</b></td>
       <td><select style="padding:4px 6px" onchange="setBgRef('${bq}',this.value);pageFC()">
@@ -1657,9 +1758,9 @@ function fcBgSummary(){
       <td class="num">${ref?nTxt:"—"}</td>
       <td>${gs.filter(g=>g!==ref).map(escapeHTML).join(", ")||"—"}</td></tr>`;
   }).join("");
-  const condTxt = cond==="__same"? "at the same condition as each sample" : `at ${escapeHTML(cond)}`;
+
   return `<table style="width:auto;margin-top:4px"><thead><tr><th>Background</th><th>Wild type (calibrator)</th><th class="num">Calibrator samples</th><th>Lines compared with it</th></tr></thead><tbody>${rowsHtml}</tbody></table>
-    <div class="callout info small" style="margin-top:12px">Each sample is compared with the wild type of its own background ${condTxt}${inoc!=="__any"?`, ${escapeHTML(inoc)} plants only`:""}. ${cond==="__same"?"":"Differences between conditions stay visible, because every condition shares one calibrator per background. "}Values from different backgrounds are relative to different wild types, so compare lines with their own wild type rather than across backgrounds.</div>
+    <div class="callout info small" style="margin-top:12px">Each sample is compared with the wild type of its own background${fcCalText(cal)}. ${cal.some(c=>c.val!=="__same")?"Differences across the fields with a fixed or pooled calibrator stay visible, because those levels share one calibrator per background. ":""}Values from different backgrounds are relative to different wild types, so compare lines with their own wild type rather than across backgrounds.</div>
     ${noBg.length?`<div class="callout warn small">No background set for ${noBg.map(escapeHTML).join(", ")}, so these samples get no fold change. Set it on the Sample information step.</div>`:""}
     ${bgs.some(b=>!refFor(b))?`<div class="callout warn small">Choose the wild type for every background above.</div>`:""}`;
 }
@@ -1676,7 +1777,7 @@ function renderFC(){
 function exportFC(){
   const fcAll=runFoldChange(); const {rows,goi}=fcAll;
   const showBlock=fcAll.bgMode||!!S.fcWithin;
-  const head=["cDNA",fcAll.bgMode?"genotype":S.fcGroup]; if(showBlock)head.push(fcAll.bgMode?"compared_with":S.fcWithin);
+  const head=["cDNA",fcAll.bgMode?varLabel("genotype"):varLabel(S.fcGroup)]; if(showBlock)head.push(fcAll.bgMode?"compared_with":varLabel(S.fcWithin));
   goi.forEach(g=>{head.push(g+"_relative_negDDCt",g+"_FoldChange"); if(S.ndFloor) head.push(g+"_status");});
   const out=[head];
   rows.forEach(r=>{const row=[r.sample,r.group];if(showBlock)row.push(r.block);goi.forEach(g=>{row.push(round(r[g+"__rel"],6),round(r[g+"__fc"],10)); if(S.ndFloor) row.push(isNum(r[g+"__rel"])?ndLabel(r[g+"__nd"]):"");});out.push(row);});
@@ -1738,12 +1839,12 @@ function graphDataset(gene){
   // significance letters: within each block (if set), otherwise across all groups
   let letters={}, testTxt=null, blockOfKey=null;
   const mixed=within.length && Object.values(keyBlocks).some(b=>b.size>1);
-  if(mixed){ testTxt=`letters off: an x-axis group mixes ${within.join(" × ")} levels`; }
+  if(mixed){ testTxt=`letters off: an x-axis group mixes ${within.map(v=>varLabel(v).toLowerCase()).join(" × ")} levels`; }
   else if(within.length){
     blockOfKey={}; const byBlock={};
     for(const k in keyBlocks){ const b=[...keyBlocks[k]][0]; blockOfKey[k]=b; (byBlock[b] ||= {})[k]=ndctG[k]; }
     for(const b in byBlock){ Object.assign(letters, testGroups(byBlock[b]).letters); }
-    testTxt=`letters compare groups within each ${within.join(" × ")}`;
+    testTxt=`letters compare groups within each ${within.map(v=>varLabel(v).toLowerCase()).join(" × ")}`;
   } else {
     const tr=testGroups(ndctG); letters=tr.letters;
     if(tr.method==="KW") testTxt=`KW p = ${tr.p<1e-4?tr.p.toExponential(2):tr.p.toFixed(4)}`;
@@ -1911,13 +2012,13 @@ function pageGraphs(){
     </div>`;})()}
     ${S.ndFloor?`<div class="callout info small" style="margin-top:8px">Hollow points are samples with no usable wells (or detected below the floor), set to ${fmtFloor()} on the 2^(40−Ct)/10 scale, i.e. Ct ${round(ndFloorCt(),1)}. The dashed line marks that level${S.gValue==="fc"&&(S.fcWithin||S.fcMode==="background")?"; with fold change it is drawn per group, because each calibrator gives its own level":""}. The numbers under each group are detected / total. ${S.gValue==="paper"&&!S.gLogY?"Use a log y-axis for this scale; on a linear axis the non-detects sit on zero.":""}</div>`:``}
     ${S.gValue==="fc"&&S.ndFloor?ctrlFloorWarning(runFoldChange(),[S.gGene]):""}
-    ${S.gValue==="fc"?`<div class="callout info small" style="margin-top:8px">${S.fcMode==="background"?(()=>{const c=fcCalSettings();return `Fold change compares each line with the wild type of its own background${c.cond==="__same"?" at the same condition":` at ${escapeHTML(c.cond)}`}${c.inoc!=="__any"?` (${escapeHTML(c.inoc)})`:""}. Values from different backgrounds are relative to different wild types.`;})():`Fold change uses control <b>${S.fcControl||"(unset)"}</b>${S.fcWithin?` within ${S.fcWithin}`:""}.`} Change this on the Fold change step. Significance letters are from tests on −ΔCt, so the calibrator doesn't change them.</div>`:``}
+    ${S.gValue==="fc"?`<div class="callout info small" style="margin-top:8px">${S.fcMode==="background"?(()=>{const c=fcCalSettings();return `Fold change compares each line with the wild type of its own background${fcCalText(c)}. Values from different backgrounds are relative to different wild types.`;})():`Fold change uses control <b>${escapeHTML(S.fcControl||"(unset)")}</b>${S.fcWithin?` within each ${escapeHTML(varLabel(S.fcWithin).toLowerCase())}`:""}.`} Change this on the Fold change step. Significance letters are from tests on −ΔCt, so the calibrator doesn't change them.</div>`:``}
   </div>
   <div class="card">
     <div class="btnrow" style="margin-bottom:10px">
       <button class="btn small primary" onclick="downloadChart('svg')">Download SVG</button>
       <button class="btn small" onclick="downloadChart('png')">Download PNG</button>
-      <span class="small muted">letters = Kruskal–Wallis + Dunn (or exact Mann–Whitney for two groups) on −ΔCt${(S.statWithin||[]).length?`, within each ${(S.statWithin||[]).filter(v=>metaVars().includes(v)).join(" × ")}`:""}</span>
+      <span class="small muted">letters = Kruskal–Wallis + Dunn (or exact Mann–Whitney for two groups) on −ΔCt${(S.statWithin||[]).length?`, within each ${(S.statWithin||[]).filter(v=>metaVars().includes(v)).map(v=>escapeHTML(varLabel(v).toLowerCase())).join(" × ")}`:""}</span>
     </div>
     <div id="bigChart" style="text-align:center"></div>
   </div>
@@ -1977,7 +2078,7 @@ function loadDemo(){
 }
 function resetAll(quiet){
   if(!quiet && !confirm("Clear everything and start over?"))return;
-  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),meta:{},ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
+  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),meta:{},metaFields:defaultMetaFields(),fcCal:{},ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
   S._paintSample="";S._paintPrimer="";S._anchor=null;
   S._primerText=null;S._repN=3;S._sPrefix="";S._sStart=1;S._curPlate=0;
   S._projId=null;S._projName="";
@@ -1987,7 +2088,7 @@ function resetAll(quiet){
 /* ============================================================
    PART 3 — projects: save / load / dashboard
    ============================================================ */
-const PERSIST_KEYS=["experiment","plates","primers","housekeeping","meta","ctThreshold","meltTol","override","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
+const PERSIST_KEYS=["experiment","plates","primers","housekeeping","meta","metaFields","fcCal","ctThreshold","meltTol","override","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
 function serializeProject(){
   const o={_format:"qpcr-project-v1", savedAt:new Date().toISOString()};
   for(const k of PERSIST_KEYS) o[k]=S[k];
