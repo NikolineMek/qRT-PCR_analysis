@@ -163,19 +163,14 @@ svg text{font-family:var(--sans)}
 /* ---------- global state ---------- */
 const S = {
   experiment: "",
-  plates: [],          // {name, wells:[{well,row,col,cq,melt}], rowSample:{A:".."}}
-  cols: 24, rowsN: 16,
-  primerByCol: {},     // col(int) -> primer name
+  plates: [],          // {name, wells:[{well,row,col,cq,melt}], + its own layout: layoutMode, primerByCol, mapAssign, rowSample, ntcRows, rowsN, cols}
   primers: [],         // ordered unique primer names
   housekeeping: [],    // primer names used as reference
-  ntcRows: [],         // plate-row letters treated as negative control (excluded)
   excluded: new Set(), // "plateName|well" excluded by user
   meta: {},            // sampleId -> {name,genotype,condition,inoculation}
   ctThreshold: 0.5,
   meltTol: 1.0,
-  layoutMode: "grid",   // "grid" | "file" | "map"
   override: {},          // "plate|well" -> {sample?, primer?}
-  mapAssign: {},         // well -> {sample, primer} from an uploaded plate map
   dropNTC: true,         // drop wells whose Content/Sample looks like a no-template control
   statGroup: "genotype",
   correction: "BH",
@@ -300,29 +295,32 @@ function parsePlateMap(text){
 }
 
 /* ---------- layout application ---------- */
+/* Every plate carries its own layout: layoutMode ("grid" | "file" | "map"), primerByCol,
+   mapAssign, rowSample, ntcRows and its size (rowsN × cols). Painted wells live in
+   S.override keyed "plate|well". */
 const NTC_RE=/^(ntc|neg|neg[\s-]?ctrl|negative|water|h2o|no[\s-]?template|blank)$/i;
+function newLayout(){ return {layoutMode:"grid", primerByCol:{}, mapAssign:{}, rowSample:{}, ntcRows:[], rowsN:16, cols:24}; }
+function ensureLayout(plate){ const d=newLayout(); for(const k in d) if(plate[k]==null) plate[k]=d[k]; return plate; }
+/* the plate being edited on the Plate layout step */
+function curPlate(){ if(!S.plates.length) return null; let i=S._curPlate||0; if(i>=S.plates.length) i=S._curPlate=0; return S.plates[i]; }
 function effPrimer(plate,w){
   const o=S.override[plate.name+"|"+w.well];
   if(o&&o.primer) return o.primer;
-  if(S.layoutMode==="map"){ const a=S.mapAssign[w.well]; return (a&&a.primer)||null; }
-  if(S.layoutMode==="file") return w.fTarget||null;
-  return S.primerByCol[w.col]||null;
+  if(plate.layoutMode==="map"){ const a=(plate.mapAssign||{})[w.well]; return (a&&a.primer)||null; }
+  if(plate.layoutMode==="file") return w.fTarget||null;
+  return (plate.primerByCol||{})[w.col]||null;
 }
 function effSample(plate,w){
   const o=S.override[plate.name+"|"+w.well];
   if(o&&o.sample) return o.sample;
-  if(S.layoutMode==="map"){ const a=S.mapAssign[w.well]; return (a&&a.sample)||null; }
-  if(S.layoutMode==="file") return w.fSample||null;
-  return plate.rowSample[w.row]||null;
+  if(plate.layoutMode==="map"){ const a=(plate.mapAssign||{})[w.well]; return (a&&a.sample)||null; }
+  if(plate.layoutMode==="file") return w.fSample||null;
+  return (plate.rowSample||{})[w.row]||null;
 }
-/* kept for backward calls */
-function primerFor(col){ return S.primerByCol[col]||null; }
-function sampleFor(plate,row){ return plate.rowSample[row]||null; }
 
 function refreshPrimerList(){
   const set=[]; const add=p=>{if(p&&!set.includes(p))set.push(p);};
-  if(S.plates.length){ for(const plate of S.plates) for(const w of plate.wells) add(effPrimer(plate,w)); }
-  else if(S.layoutMode==="map"){ Object.values(S.mapAssign).forEach(a=>add(a&&a.primer)); }
+  for(const plate of S.plates) for(const w of plate.wells) add(effPrimer(plate,w));
   S.primers=set;
   S.housekeeping=S.housekeeping.filter(h=>set.includes(h));
 }
@@ -334,7 +332,7 @@ function buildLong(){
     for(const w of plate.wells){
       const sample=effSample(plate,w), primer=effPrimer(plate,w);
       if(!sample||!primer) continue;
-      if(S.ntcRows.includes(w.row)) continue;
+      if((plate.ntcRows||[]).includes(w.row)) continue;
       if(S.dropNTC && (NTC_RE.test((w.content||"").trim()) || NTC_RE.test(sample.trim()))) continue;
       const key=plate.name+"|"+w.well;
       rows.push({plate:plate.name, well:w.well, row:w.row, col:w.col,
@@ -394,8 +392,8 @@ function qcGroups(){
   const long = buildLong();
   const groups={};
   for(const r of long){
-    const k=r.sample+"||"+r.primer;
-    (groups[k] ||= {sample:r.sample,primer:r.primer,wells:[]}).wells.push(r);
+    const k=r.plate+"||"+r.sample+"||"+r.primer;   // technical replicates belong to one plate
+    (groups[k] ||= {plate:r.plate,sample:r.sample,primer:r.primer,wells:[]}).wells.push(r);
   }
   const out=[];
   for(const g of Object.values(groups)){
@@ -449,52 +447,72 @@ function ndFloorVal(){ const x=parseFloat(S.ndFloorVal); return x>0? x : 0.2; }
 function ndFloorCt(){ return 40-Math.log2(10*ndFloorVal()); }
 function setNdFloorVal(v){ const x=parseFloat(v); S.ndFloorVal = x>0? x : 0.2; }
 function fmtFloor(){ return String(round(ndFloorVal(),4)); }
+/* Normalisation is done within each plate: a gene measured on plate P is normalised to the
+   reference genes measured on plate P for the same sample, never to reference genes from another
+   plate. Each plate uses the selected reference genes that were run on it. If a sample×gene was
+   run on more than one plate, the per-plate ΔCt values are averaged (on the log scale). */
 function computeExpression(){
   const all = buildLong();
   const long = all.filter(r=>!r.excluded && isNum(r.cq));
-  const ran = new Set(all.map(r=>r.sample+"||"+r.primer)); // sample×primer that has any wells at all
+  const K=(p,s,g)=>p+"||"+s+"||"+g;
+  const ran = new Set(all.map(r=>K(r.plate,r.sample,r.primer))); // plate×sample×primer with any wells at all
   syncBg();
   const samples = analysisSamples();
-  const hk = S.housekeeping.slice();
+  const hkSel = S.housekeeping.slice();
   const goi = goiList();
-  // mean Ct per sample × primer
-  const meanCt={};
-  for(const s of samples){meanCt[s]={};}
+  const goiSet = new Set(goi);
+  // mean Ct per plate × sample × primer (technical replicates)
   const byKey={};
-  for(const r of long){(byKey[r.sample+"||"+r.primer] ||= []).push(r.cq);}
-  for(const s of samples) for(const p of S.primers){
-    const arr=byKey[s+"||"+p];
-    meanCt[s][p]= arr&&arr.length? mean(arr): null;
-  }
-  // reference Ct per sample (geomean of housekeeping RQs, on the Ct scale),
-  // and its mean across samples (anchor for the 2^(40−Ct)/10 scale)
-  const geo={};
-  // A sample needs every selected reference gene. Averaging over whichever genes are left would
+  for(const r of long) (byKey[K(r.plate,r.sample,r.primer)] ||= []).push(r.cq);
+  const ctOf=(p,s,g)=>{ const a=byKey[K(p,s,g)]; return a&&a.length? mean(a) : null; };
+  // reference genes per plate: the selected ones that were run on that plate
+  const plateNames = S.plates.map(pl=>pl.name);
+  const onPlate = new Set(all.map(r=>r.plate+"||"+r.primer));
+  const hkOn = Object.fromEntries(plateNames.map(pn=>[pn, hkSel.filter(h=>onPlate.has(pn+"||"+h))]));
+  // plates on which each sample has genes of interest
+  const goiPlates={};
+  for(const r of all) if(goiSet.has(r.primer)) (goiPlates[r.sample] ||= new Set()).add(r.plate);
+  // reference Ct per plate × sample (geomean of that plate's housekeeping RQs, on the Ct scale).
+  // A sample needs every reference gene of its plate. Averaging over whichever genes are left would
   // shift its baseline by the gap between the missing gene and the rest (reference genes often
-  // differ by several cycles), so a sample missing one is left out of the analysis instead.
-  const hkDropped=[];
+  // differ by several cycles), so that sample's genes on that plate are left out instead.
+  const ref={}, hkDropped=[], noRefPlates=new Set();
   for(const s of samples){
-    const miss=hk.filter(h=>!isNum(meanCt[s][h]));
-    if(hk.length && miss.length){ geo[s]=null; hkDropped.push({sample:s, missing:miss}); }
-    else geo[s]=refCtFromCts(hk.map(h=>meanCt[s][h]));
+    ref[s]={};
+    for(const pn of plateNames){
+      if(!(goiPlates[s]&&goiPlates[s].has(pn))) continue;
+      const hk=hkOn[pn];
+      if(!hk.length){ ref[s][pn]=null; noRefPlates.add(pn); continue; }
+      const miss=hk.filter(h=>!isNum(ctOf(pn,s,h)));
+      if(miss.length){ ref[s][pn]=null; hkDropped.push({sample:s, plate:pn, missing:miss}); }
+      else ref[s][pn]=refCtFromCts(hk.map(h=>ctOf(pn,s,h)));
+    }
   }
-  const meanRefCt = mean(Object.values(geo));
+  // mean reference Ct across all plate × sample references (anchor for the 2^(40−Ct)/10 scale)
+  const meanRefCt = mean([].concat(...Object.values(ref).map(o=>Object.values(o))));
   const floorOn = !!S.ndFloor && isNum(meanRefCt);
   const F = ndFloorVal();
   const ndctFloor = isNum(meanRefCt)? meanRefCt-ndFloorCt() : null;   // −ΔCt that corresponds to the floor
-  let nNoWells=0, nND=0, nBelow=0;
+  let nNoWells=0, nND=0, nBelow=0, nMultiPlate=0;
   const res=[];
   for(const s of samples){
-    const hkVals = hk.map(h=>meanCt[s][h]).filter(isNum);
-    const geoCt = geo[s];
-    const rec={sample:s, geoCt, nHK:hkVals.length, hkMissing: hk.filter(h=>!isNum(meanCt[s][h]))};
+    const refs=ref[s];
+    const refVals=Object.values(refs).filter(isNum);
+    const rec={sample:s, refs, geoCt: refVals.length? mean(refVals) : null,
+               noRef: !refVals.length, refIssues: hkDropped.filter(d=>d.sample===s)};
     for(const g of goi){
-      const ctm = meanCt[s][g];
+      const dcts=[], cts=[]; let ndRun=false;
+      for(const pn in refs){
+        if(!ran.has(K(pn,s,g)) || !isNum(refs[pn])) continue;
+        const c=ctOf(pn,s,g);
+        if(isNum(c)){ dcts.push(c-refs[pn]); cts.push(c); } else ndRun=true;
+      }
       let dct=null, nd="";
-      if(isNum(ctm)&&isNum(geoCt)){
-        dct = ctm-geoCt;
+      if(dcts.length){
+        dct = mean(dcts);
+        if(dcts.length>1) nMultiPlate++;
         if(floorOn && -dct < ndctFloor){ dct=-ndctFloor; nd="below"; nBelow++; }
-      } else if(isNum(geoCt) && ran.has(s+"||"+g)){
+      } else if(ndRun){
         nNoWells++; rec[g+"__nowells"]=true;
         if(floorOn){ dct=-ndctFloor; nd="nd"; nND++; }
       }
@@ -502,21 +520,28 @@ function computeExpression(){
         rec[g+"__dct"]=dct; rec[g+"__ndct"]=-dct; rec[g+"__expr"]=Math.pow(2,-dct);
         rec[g+"__paper"]= nd? F : Math.pow(2,40-meanRefCt-dct)/10;
       } else { rec[g+"__dct"]=null; rec[g+"__ndct"]=null; rec[g+"__expr"]=null; rec[g+"__paper"]=null; }
-      rec[g+"__ctmean"]=ctm??null; rec[g+"__nd"]=nd;
+      rec[g+"__ctmean"]=cts.length? mean(cts) : null; rec[g+"__nd"]=nd; rec[g+"__nplates"]=dcts.length;
     }
     res.push(rec);
   }
-  return {res, goi, samples, meanRefCt, ndctFloor, floorOn, nNoWells, nND, nBelow, hkDropped};
+  return {res, goi, samples, meanRefCt, ndctFloor, floorOn, nNoWells, nND, nBelow, hkDropped, hkOn,
+          noRefPlates:[...noRefPlates], nMultiPlate};
 }
 
-/* message for samples left out because a reference gene has no usable Ct */
+/* message for samples (per plate) left out because a reference gene has no usable Ct */
 function hkMissingText(list){
-  const items=list.map(d=>`<span class="mono">${escapeHTML(d.sample)}</span> (no ${escapeHTML(d.missing.join(", "))})`).join(", ");
-  return `<b>${list.length} sample${list.length>1?"s are":" is"} left out of the analysis because a reference gene has no usable Ct:</b> ${items}. `+
-    (list.length>1
-      ? `Normalising them to the remaining reference genes would shift their baseline, so they get no ΔCt, statistics, fold change or graph points. To keep them, `
-      : `Normalising it to the remaining reference genes would shift its baseline, so it gets no ΔCt, statistics, fold change or graph points. To keep it, `)+
-    `re-include wells on the Check &amp; exclude step, or untick that reference gene for every sample on the Plate layout step.`;
+  const multi=S.plates.length>1;
+  const items=list.map(d=>`<span class="mono">${escapeHTML(d.sample)}</span>${multi?` on ${escapeHTML(d.plate)}`:""} (no ${escapeHTML(d.missing.join(", "))})`).join(", ");
+  const n=list.length;
+  const what = multi ? `${n} sample × plate combination${n>1?"s":""}` : `${n} sample${n>1?"s":""}`;
+  return `<b>${what} ${n>1?"are":"is"} left out of the analysis because a reference gene has no usable Ct:</b> ${items}. `+
+    `Normalising to the remaining reference genes would shift the baseline, so ${multi?"the genes on that plate get":(n>1?"they get":"it gets")} no ΔCt, statistics, fold change or graph points. `+
+    `To keep ${multi?"them":(n>1?"them":"it")}, re-include wells on the Check &amp; exclude step, or untick that reference gene on the Plate layout step (it is then dropped for every sample).`;
+}
+/* message for plates that have genes of interest but none of the selected reference genes */
+function noRefPlateText(names){
+  return `<b>${names.length>1?"These plates have":"This plate has"} no selected reference gene:</b> ${names.map(n=>`<span class="mono">${escapeHTML(n)}</span>`).join(", ")}. `+
+    `Genes on ${names.length>1?"them":"it"} can't be normalised, because samples are only normalised to reference genes on the same plate.`;
 }
 /* ---------- statistics ---------- */
 function gammaln(x){const c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,0.1208650973866179e-2,-0.5395239384953e-5];let y=x,t=x+5.5;t-=(x+0.5)*Math.log(t);let s=1.000000000190015;for(let j=0;j<6;j++){y++;s+=c[j]/y;}return -t+Math.log(2.5066282746310005*s/x);}
@@ -788,7 +813,7 @@ function pageSetup(){
   const m=$("#main");
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 1</div><h2>Set up the run</h2>
-    <p>Name the experiment and drop in your raw CFX Maestro export(s). One file per plate — add several if your samples span more than one plate.</p></div>
+    <p>Name the experiment and drop in your raw CFX Maestro export(s). One file per plate — add several if your samples span more than one plate. Each plate gets its own layout, and samples are normalised only to the reference genes on the same plate.</p></div>
   <div class="card">
     <div class="field" style="max-width:420px">
       <label>Experiment name <span class="note">used in file names</span></label>
@@ -823,15 +848,17 @@ function handleFiles(files){
   });
 }
 function addPlate(name, wells){
+  // plate names key painted and excluded wells, so they must be unique
+  let nm=name||"Plate", k=2; while(S.plates.some(p=>p.name===nm)) nm=`${name} (${k++})`;
   const maxRow=Math.max(...wells.map(w=>w.row.charCodeAt(0)-64));
   const maxCol=Math.max(...wells.map(w=>w.col));
-  S.rowsN=Math.max(S.rowsN, maxRow<=8&&maxCol<=12?8:16);
-  S.cols=maxCol<=12?12:24;
-  const plate={name, wells, rowSample:{}};
+  const plate=ensureLayout({name:nm, wells});
+  plate.rowsN = maxRow<=8&&maxCol<=12 ? 8 : 16;
+  plate.cols  = maxCol<=12 ? 12 : 24;
   const hasFileLayout = wells.some(w=>w.fTarget) && wells.some(w=>w.fSample);
-  if(S.plates.length===0) S.layoutMode = hasFileLayout ? "file" : "grid";
+  plate.layoutMode = hasFileLayout ? "file" : "grid";
   S.plates.push(plate);
-  if(S.layoutMode==="file") refreshPrimerList();
+  refreshPrimerList();
   render();
 }
 function renderPlateList(){
@@ -843,21 +870,24 @@ function renderPlateList(){
       <button class="btn small ghost" style="padding:0 4px" onclick="removePlate(${i})">remove</button></div>`;
   }).join("");
 }
-function removePlate(i){ S.plates.splice(i,1); render(); }
+function removePlate(i){
+  const nm=S.plates[i].name;
+  for(const k of Object.keys(S.override)) if(k.startsWith(nm+"|")) delete S.override[k];
+  for(const k of [...S.excluded]) if(k.startsWith(nm+"|")) S.excluded.delete(k);
+  S.plates.splice(i,1);
+  if((S._curPlate||0)>=S.plates.length) S._curPlate=Math.max(0,S.plates.length-1);
+  refreshPrimerList(); render();
+}
 
 /* ---------- Step 1: Plate layout ---------- */
-function autoPrimers(triplet=3){
-  // if primers list typed, distribute in blocks; else clear
-  S.primerByCol={};
-  render&&0;
-}
 function pagePlate(){
   const m=$("#main");
-  const cols=S.cols, rows=rowLetters(S.rowsN);
-  const primerInput = (S._primerText!=null)?S._primerText : uniq(Object.values(S.primerByCol)).join(", ");
-  const anyFile = S.plates.some(p=>p.wells.some(w=>w.fTarget)||p.wells.some(w=>w.fSample));
-  const fileMode = S.layoutMode==="file";
-  const mapMode = S.layoutMode==="map";
+  const P=curPlate(); if(!P){ m.innerHTML=`<div class="small muted">Add a plate file on the Setup step first.</div>`; return; }
+  const pi=S.plates.indexOf(P), multi=S.plates.length>1;
+  const primerInput = (S._primerText!=null)?S._primerText : uniq(Object.values(P.primerByCol)).join(", ");
+  const anyFile = P.wells.some(w=>w.fTarget)||P.wells.some(w=>w.fSample);
+  const fileMode = P.layoutMode==="file";
+  const mapMode = P.layoutMode==="map";
   refreshPrimerList();
   if(S.primers.length && !S.housekeeping.length){
     const guess=S.primers.filter(p=>/ubi|gapdh|cp2|cyclo|actin|tub|ef1|18s|pp2a/i.test(p));
@@ -866,9 +896,10 @@ function pagePlate(){
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 2</div><h2>Plate layout</h2>
     <p>Map each well to a sample and a primer. Tidy grid? Use the row/column shortcuts. Irregular plate? Upload your plate-map spreadsheet and let the tool read it, or read Sample/Target from the file if you labelled the run in CFX. You can always fix odd wells by painting them on the grid.</p></div>
+  ${plateSwitcher(pi)}
 
   <div class="card">
-    <h3>Where do sample &amp; primer names come from?</h3>
+    <h3>Where do sample &amp; primer names come from?${multi?` <span class="muted" style="font-weight:400">— ${escapeHTML(P.name)}</span>`:""}</h3>
     <div class="row" style="gap:10px;margin-top:6px">
       <label class="tag ${!fileMode&&!mapMode?'on':''}"><input type="radio" name="lmode" ${!fileMode&&!mapMode?'checked':''} onchange="setLayoutMode('grid')"> Lay out here (row = sample, column = primer)</label>
       <label class="tag ${mapMode?'on':''}"><input type="radio" name="lmode" ${mapMode?'checked':''} onchange="setLayoutMode('map')"> Upload a plate map (CSV)</label>
@@ -881,7 +912,7 @@ function pagePlate(){
 
   <div class="card ${mapMode?'':'hidden'}">
     <h3>Plate map file</h3>
-    <div class="hint">Drop the CSV of your plate layout (rows A–P, columns 1–24, primer header row on top). The tool joins it to your Cq data by well position.</div>
+    <div class="hint">Drop the CSV of the layout for <b>${escapeHTML(P.name)}</b> (rows A–P, columns 1–24, primer header row on top). The tool joins it to this plate's Cq data by well position.</div>
     <div class="drop" id="mapDrop" style="padding:20px"><strong>Drop plate-map CSV here</strong> or click to browse</div>
     <input type="file" id="mapFile" accept=".csv,.txt,.tsv" class="hidden">
     <details style="margin-top:10px"><summary>…or paste the grid</summary>
@@ -892,7 +923,7 @@ function pagePlate(){
   </div>
 
   <div class="card ${(fileMode||mapMode)?'hidden':''}">
-    <h3>Primers by column</h3>
+    <h3>Primers by column${multi?` <span class="muted" style="font-weight:400">— ${escapeHTML(P.name)}</span>`:""}</h3>
     <div class="hint">List your primers left-to-right in plate order. “Reps / primer” is how many columns each spans — they don't have to be equal: fill with the common value, then fix individual columns below or paint on the grid.</div>
     <div class="row">
       <div class="field" style="flex:1;min-width:320px">
@@ -910,18 +941,18 @@ function pagePlate(){
 
   <div class="card">
     <h3>Housekeeping (reference) genes</h3>
-    <div class="hint">Expression is normalised to the geometric mean of these genes' relative quantities (2^−Ct). Tick the ones to use — untick one (e.g. a bad CP2) to drop it from the geomean.</div>
+    <div class="hint">Expression is normalised to the geometric mean of these genes' relative quantities (2^−Ct). Tick the ones to use — untick one (e.g. a bad CP2) to drop it from the geomean.${multi?" Each plate uses only the ticked genes that were run on it, and its samples are normalised only to those.":""}</div>
     <div id="hkTags"></div>
   </div>
 
   <div class="card ${(fileMode||mapMode)?'hidden':''}">
-    <h3>Samples by row</h3>
+    <h3>Samples by row${multi?` <span class="muted" style="font-weight:400">— ${escapeHTML(P.name)}</span>`:""}</h3>
     <div class="hint">Each plate row is one cDNA sample. Fill sequentially, or paste a list (one per line), then edit. Mark any water/no-template rows to leave them out. For samples that don't follow the row pattern, paint them on the grid below.</div>
     <div id="sampleAssign"></div>
   </div>
 
   <div class="card">
-    <h3>Grid — check &amp; paint</h3>
+    <h3>Grid — check &amp; paint${multi?` <span class="muted" style="font-weight:400">— ${escapeHTML(P.name)}</span>`:""}</h3>
     <div class="hint">Sample (top) and primer (bottom) for every well, coloured by Cq. To fix irregular wells: type a sample and/or primer to paint, then <b>click a well</b> to apply, <b>click a row/column header</b> to fill it, or <b>Shift-click</b> a second well to fill the rectangle. Painted wells show a dot.</div>
     <div id="platePreview"></div>
   </div>`;
@@ -941,18 +972,52 @@ function pagePlate(){
   }
   renderHKTags(); renderPreview();
 }
-function setLayoutMode(mode){ S.layoutMode=mode; refreshPrimerList(); render(); }
+/* plate tabs on the Plate layout step: pick which plate's layout is being edited */
+function plateStatus(plate){
+  let n=0; const prim=new Set();
+  for(const w of plate.wells){ const sm=effSample(plate,w), pr=effPrimer(plate,w); if(sm&&pr){ n++; prim.add(pr);} }
+  const hk=S.housekeeping.filter(h=>prim.has(h));
+  return {n, hk, nPrim:prim.size};
+}
+function plateSwitcher(pi){
+  if(S.plates.length<2) return "";
+  const tabs=S.plates.map((pl,i)=>{ const st=plateStatus(pl);
+    const hkTxt=!st.n?"no layout yet":(st.hk.length?`ref: ${st.hk.join(", ")}`:"no reference genes");
+    return `<label class="tag ${i===pi?'on':''}" onclick="selectPlate(${i})"><input type="radio" name="curplate" ${i===pi?'checked':''}> ${escapeHTML(pl.name)} <span class="small ${st.n&&!st.hk.length?'':'muted'}" style="${st.n&&!st.hk.length?'color:var(--red)':''};font-weight:400">· ${st.n} wells · ${escapeHTML(hkTxt)}</span></label>`;}).join("");
+  const others=S.plates.map((pl,i)=>i===pi?"":`<option value="${i}">${escapeHTML(pl.name)}</option>`).join("");
+  return `<div class="card">
+    <h3>Plates</h3>
+    <div class="hint">Each plate has its own layout. Pick the plate to edit; everything below applies to that plate only. Samples are normalised only to the reference genes on their own plate.</div>
+    <div>${tabs}</div>
+    <div class="row" style="margin-top:8px;align-items:center;gap:8px">
+      <span class="small muted">Same layout as another plate?</span>
+      <select id="copyFrom">${others}</select>
+      <button class="btn small" onclick="copyLayoutFrom(+$('#copyFrom').value)">Copy its layout to ${escapeHTML(S.plates[pi].name)}</button>
+    </div>
+  </div>`;
+}
+function selectPlate(i){ S._curPlate=i; S._anchor=null; S._primerText=null; render(); }
+function copyLayoutFrom(j){
+  const src=S.plates[j], dst=curPlate(); if(!src||!dst||src===dst) return;
+  if(!confirm(`Replace the layout of ${dst.name} with the layout of ${src.name} (primers, samples, NTC rows and painted wells)?`)) return;
+  for(const k of ["layoutMode","primerByCol","mapAssign","rowSample","ntcRows"]) dst[k]=JSON.parse(JSON.stringify(src[k]));
+  for(const k of Object.keys(S.override)) if(k.startsWith(dst.name+"|")) delete S.override[k];
+  for(const [k,v] of Object.entries(S.override)) if(k.startsWith(src.name+"|")) S.override[dst.name+"|"+k.slice(src.name.length+1)]={...v};
+  refreshPrimerList(); render(); touchAutosave();
+}
+function setLayoutMode(mode){ curPlate().layoutMode=mode; refreshPrimerList(); render(); }
 function handleMapFile(f){ if(!f)return; const rd=new FileReader(); rd.onload=()=>ingestMap(rd.result); rd.readAsText(f); }
 function readMapPaste(){ const t=($("#mapPaste")||{}).value||""; ingestMap(t); }
 function ingestMap(text){
   const msg=$("#mapMsg");
   try{
     const out=parsePlateMap(text);
-    S.mapAssign=out.assign; S.layoutMode="map";
-    S.housekeeping=[];
+    const P=curPlate(); P.mapAssign=out.assign; P.layoutMode="map";
     refreshPrimerList();
-    const guess=S.primers.filter(p=>/ubi|gapdh|cp2|cyclo|actin|tub|ef1|18s|pp2a/i.test(p));
-    S.housekeeping = guess.length? guess.slice(0,3): [];
+    if(!S.housekeeping.length){
+      const guess=S.primers.filter(p=>/ubi|gapdh|cp2|cyclo|actin|tub|ef1|18s|pp2a/i.test(p));
+      S.housekeeping = guess.slice(0,3);
+    }
     if(msg) msg.innerHTML=`<span style="color:var(--moss)">✓ Read ${out.samples.length} samples and ${out.primers.length} primers (${Object.keys(out.assign).length} wells). Check the grid below.</span>`;
     render();
   }catch(err){ if(msg) msg.innerHTML=`<span style="color:var(--red)">Couldn't read the map: ${err.message}</span>`; else alert(err.message); }
@@ -960,9 +1025,9 @@ function ingestMap(text){
 function applyPrimers(){
   const list=($("#primerText").value||"").split(",").map(s=>s.trim()).filter(Boolean);
   const rep=parseInt($("#repN").value)||3;
-  S.primerByCol={};
+  const P=curPlate(); P.primerByCol={};
   let col=1;
-  for(const p of list){ for(let k=0;k<rep && col<=S.cols;k++){S.primerByCol[col]=p;col++;} }
+  for(const p of list){ for(let k=0;k<rep && col<=P.cols;k++){P.primerByCol[col]=p;col++;} }
   S._primerText=null;
   refreshPrimerList();
   if(!S.housekeeping.length){ // sensible default: first up-to-3 that look like housekeeping
@@ -973,65 +1038,64 @@ function applyPrimers(){
 }
 function renderColTable(){
   const el=$("#colTable"); if(!el)return;
-  if(!Object.keys(S.primerByCol).length){el.innerHTML=`<div class="small muted" style="margin-top:8px">No columns assigned yet.</div>`;return;}
+  const P=curPlate();
+  if(!Object.keys(P.primerByCol).length){el.innerHTML=`<div class="small muted" style="margin-top:8px">No columns assigned yet.</div>`;return;}
   let html=`<div style="overflow:auto;margin-top:12px"><table style="width:auto"><tr>`;
-  for(let c=1;c<=S.cols;c++)html+=`<th class="num">${c}</th>`;
+  for(let c=1;c<=P.cols;c++)html+=`<th class="num">${c}</th>`;
   html+=`</tr><tr>`;
-  for(let c=1;c<=S.cols;c++)html+=`<td><input type="text" value="${(S.primerByCol[c]||'').replace(/"/g,'&quot;')}" style="width:64px;padding:4px 6px" data-col="${c}" oninput="editCol(${c},this.value)"></td>`;
+  for(let c=1;c<=P.cols;c++)html+=`<td><input type="text" value="${(P.primerByCol[c]||'').replace(/"/g,'&quot;')}" style="width:64px;padding:4px 6px" data-col="${c}" oninput="editCol(${c},this.value)"></td>`;
   html+=`</tr></table></div>`;
   el.innerHTML=html;
 }
-function editCol(c,v){ v=v.trim(); if(v)S.primerByCol[c]=v; else delete S.primerByCol[c]; refreshPrimerList(); renderHKTags(); renderPreview(); setFoot(); }
+function editCol(c,v){ const P=curPlate(); v=v.trim(); if(v)P.primerByCol[c]=v; else delete P.primerByCol[c]; refreshPrimerList(); renderHKTags(); renderPreview(); setFoot(); }
 function renderHKTags(){
   const el=$("#hkTags"); if(!el)return;
   if(!S.primers.length){el.innerHTML=`<div class="small muted">Assign primers first.</div>`;return;}
   el.innerHTML=S.primers.map(p=>{
     const on=S.housekeeping.includes(p);
     return `<label class="tag ${on?'on':''}"><input type="checkbox" ${on?'checked':''} onchange="toggleHK('${p.replace(/'/g,"\\'")}')"> ${p}</label>`;
-  }).join("");
+  }).join("")+(S.plates.length>1?`<div class="small" style="margin-top:6px;color:var(--ink-soft)">Used per plate: ${S.plates.map(pl=>{const st=plateStatus(pl); return `<b>${escapeHTML(pl.name)}</b> ${st.hk.length?escapeHTML(st.hk.join(", ")):`<span style="color:var(--red)">none</span>`}`;}).join(" · ")}</div>`:"");
 }
-function toggleHK(p){ const i=S.housekeeping.indexOf(p); if(i>=0)S.housekeeping.splice(i,1); else S.housekeeping.push(p); renderPreview(); setFoot(); }
+function toggleHK(p){ const i=S.housekeeping.indexOf(p); if(i>=0)S.housekeeping.splice(i,1); else S.housekeeping.push(p); rerenderKeepingPlace(pagePlate); setFoot(); }
 function renderSampleAssign(){
   const el=$("#sampleAssign"); if(!el)return;
-  const rows=rowLetters(S.rowsN);
+  const P=curPlate(), pi=S.plates.indexOf(P);
+  const rows=rowLetters(P.rowsN);
   let html=`<div class="row" style="margin-bottom:12px">
      <div class="field" style="width:150px"><label>Prefix</label><input type="text" id="sPrefix" value="${S._sPrefix||''}" placeholder="NM_c2607-"></div>
      <div class="field" style="width:90px"><label>Start #</label><input type="number" id="sStart" value="${S._sStart||1}"></div>
      <button class="btn" onclick="fillSamples()">Fill down</button>
-     <span class="small muted">or paste a list per plate below</span>
-  </div>`;
-  for(let pi=0;pi<S.plates.length;pi++){
-    const plate=S.plates[pi];
-    html+=`<details ${S.plates.length===1?'open':''}><summary>${plate.name}</summary>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:10px 0">`;
-    for(const r of rows){
-      const ntc=S.ntcRows.includes(r);
-      html+=`<div style="display:flex;align-items:center;gap:6px">
-        <span class="mono" style="width:16px;color:var(--ink-faint)">${r}</span>
-        <input type="text" value="${(plate.rowSample[r]||'').replace(/"/g,'&quot;')}" ${ntc?'disabled':''} style="flex:1;padding:5px 7px" oninput="editSample(${pi},'${r}',this.value)">
-        <label class="small" style="display:flex;gap:3px;align-items:center;color:var(--ink-faint)" title="no-template / water"><input type="checkbox" ${ntc?'checked':''} onchange="toggleNTC('${r}')">NTC</label>
-      </div>`;
-    }
-    html+=`</div><div class="field" style="max-width:520px"><label class="small">Paste list for ${plate.name} (one sample per row A→${rows[rows.length-1]})</label>
-       <textarea rows="3" placeholder="one per line" oninput="pasteSamples(${pi},this.value)"></textarea></div></details>`;
+     <span class="small muted">or paste a list below</span>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:10px 0">`;
+  for(const r of rows){
+    const ntc=P.ntcRows.includes(r);
+    html+=`<div style="display:flex;align-items:center;gap:6px">
+      <span class="mono" style="width:16px;color:var(--ink-faint)">${r}</span>
+      <input type="text" value="${(P.rowSample[r]||'').replace(/"/g,'&quot;')}" ${ntc?'disabled':''} style="flex:1;padding:5px 7px" oninput="editSample(${pi},'${r}',this.value)">
+      <label class="small" style="display:flex;gap:3px;align-items:center;color:var(--ink-faint)" title="no-template / water"><input type="checkbox" ${ntc?'checked':''} onchange="toggleNTC('${r}')">NTC</label>
+    </div>`;
   }
+  html+=`</div><div class="field" style="max-width:520px"><label class="small">Paste list for ${escapeHTML(P.name)} (one sample per row A→${rows[rows.length-1]})</label>
+     <textarea rows="3" placeholder="one per line" oninput="pasteSamples(${pi},this.value)"></textarea></div>`;
   el.innerHTML=html;
 }
 function fillSamples(){
   const pre=$("#sPrefix").value; const start=parseInt($("#sStart").value)||1;
   S._sPrefix=pre; S._sStart=start;
-  let n=start;
-  for(const plate of S.plates){ for(const r of rowLetters(S.rowsN)){ if(S.ntcRows.includes(r)){continue;} plate.rowSample[r]=pre+(n++);} }
+  const P=curPlate(); let n=start;
+  for(const r of rowLetters(P.rowsN)){ if(P.ntcRows.includes(r)) continue; P.rowSample[r]=pre+(n++); }
   render();
 }
 function editSample(pi,r,v){ S.plates[pi].rowSample[r]=v.trim(); renderPreview(); setFoot(); }
 function pasteSamples(pi,text){
+  const P=S.plates[pi];
   const lines=text.split("\n").map(s=>s.trim());
-  const rows=rowLetters(S.rowsN);
-  lines.forEach((v,i)=>{ if(i<rows.length && !S.ntcRows.includes(rows[i]) && v) S.plates[pi].rowSample[rows[i]]=v; });
+  const rows=rowLetters(P.rowsN);
+  lines.forEach((v,i)=>{ if(i<rows.length && !P.ntcRows.includes(rows[i]) && v) P.rowSample[rows[i]]=v; });
   renderPreview(); setFoot();
 }
-function toggleNTC(r){ const i=S.ntcRows.indexOf(r); if(i>=0)S.ntcRows.splice(i,1); else S.ntcRows.push(r); render(); }
+function toggleNTC(r){ const P=curPlate(); const i=P.ntcRows.indexOf(r); if(i>=0)P.ntcRows.splice(i,1); else P.ntcRows.push(r); render(); }
 function cqColor(cq){
   if(!isNum(cq))return {bg:"var(--line-soft)",fg:"var(--ink-faint)"};
   // 18 (bright) -> 34 (dim)
@@ -1041,14 +1105,13 @@ function cqColor(cq){
 }
 function renderPreview(){
   const el=$("#platePreview"); if(!el)return;
-  const pi=S._prevPlate||0;
-  const plate=S.plates[pi]||S.plates[0];
+  const plate=curPlate();
   if(!plate){el.innerHTML="";return;}
-  const rows=rowLetters(S.rowsN), cols=S.cols;
+  const pi=S.plates.indexOf(plate);
+  const rows=rowLetters(plate.rowsN), cols=plate.cols;
   const sampleOpts=uniq(sampleList()).map(s=>`<option value="${s.replace(/"/g,'&quot;')}">`).join("");
   const primerOpts=uniq(S.primers).map(p=>`<option value="${p.replace(/"/g,'&quot;')}">`).join("");
   let toolbar=`<div class="row" style="align-items:flex-end;gap:10px;margin-bottom:10px">
-    ${S.plates.length>1?`<div class="field" style="width:180px"><label class="small">Plate</label><select onchange="S._prevPlate=this.selectedIndex;S._anchor=null;renderPreview()">${S.plates.map((p,i)=>`<option ${i===pi?'selected':''}>${p.name}</option>`).join("")}</select></div>`:""}
     <div class="field" style="width:150px;margin-bottom:0"><label class="small">Paint sample</label><input list="paintSampleDL" id="paintSample" value="${(S._paintSample||'').replace(/"/g,'&quot;')}" placeholder="leave blank = keep"></div>
     <div class="field" style="width:150px;margin-bottom:0"><label class="small">Paint primer</label><input list="paintPrimerDL" id="paintPrimer" value="${(S._paintPrimer||'').replace(/"/g,'&quot;')}" placeholder="leave blank = keep"></div>
     <button class="btn small" onclick="resetOverrides(${pi})">Clear painted wells</button>
@@ -1075,8 +1138,9 @@ function renderPreview(){
     }
   }
   g+=`</div>`;
-  const nSamp=sampleList().length, nPrim=S.primers.length, nGoi=goiList().length;
-  const summary=`<div class="small muted" style="margin-top:10px">${nSamp} samples · ${nPrim} primers (${S.housekeeping.length} housekeeping, ${nGoi} of interest)${Object.keys(S.override).length?` · ${Object.keys(S.override).length} painted wells`:''}</div>`;
+  const st=plateStatus(plate), nPaint=Object.keys(S.override).filter(k=>k.startsWith(plate.name+"|")).length;
+  const pSamples=uniq(plate.wells.map(w=>effSample(plate,w)).filter(Boolean)).length;
+  const summary=`<div class="small muted" style="margin-top:10px">${S.plates.length>1?escapeHTML(plate.name)+": ":""}${pSamples} samples · ${st.nPrim} primers (reference: ${st.hk.length?escapeHTML(st.hk.join(", ")):"none"})${nPaint?` · ${nPaint} painted wells`:''}${S.plates.length>1?` · whole project: ${sampleList().length} samples, ${S.primers.length} primers`:""}</div>`;
   el.innerHTML=toolbar+g+summary;
 }
 function readPaint(){
@@ -1101,8 +1165,8 @@ function paintWell(pi,well,shift){
   }
   applyPaintTo(pi,wells); S._anchor=well; S._anchorPlate=pi;
 }
-function paintRow(pi,r){ const w=[]; for(let c=1;c<=S.cols;c++)w.push(r+String(c).padStart(2,"0")); applyPaintTo(pi,w); }
-function paintCol(pi,c){ const w=rowLetters(S.rowsN).map(r=>r+String(c).padStart(2,"0")); applyPaintTo(pi,w); }
+function paintRow(pi,r){ const w=[]; for(let c=1;c<=S.plates[pi].cols;c++)w.push(r+String(c).padStart(2,"0")); applyPaintTo(pi,w); }
+function paintCol(pi,c){ const w=rowLetters(S.plates[pi].rowsN).map(r=>r+String(c).padStart(2,"0")); applyPaintTo(pi,w); }
 function resetOverrides(pi){ const plate=S.plates[pi]; for(const k of Object.keys(S.override)){ if(k.startsWith(plate.name+"|")) delete S.override[k]; } refreshPrimerList(); renderPreview(); setFoot(); }
 
 /* ---------- Step 2: Sample info (metadata) ---------- */
@@ -1233,13 +1297,13 @@ function pageQC(){
       <div class="field" style="width:170px"><label>Melt temp tolerance <span class="note">°C from triplet</span></label><input type="number" step="0.5" value="${S.meltTol}" oninput="S.meltTol=parseFloat(this.value)||1;pageQC()"></div>
       <div class="small muted" style="margin-bottom:14px">${flags.filter(f=>f.ctFail||f.meltBad.length||f.noAmp.length).length} groups flagged · ${S.excluded.size} wells excluded</div>
     </div>
-    ${(()=>{const ce=computeExpression(); return ce.hkDropped.length?`<div class="callout warn small" style="margin-top:6px">${hkMissingText(ce.hkDropped)}</div>`:"";})()}
+    ${(()=>{const ce=computeExpression(); return (ce.noRefPlates.length?`<div class="callout warn small" style="margin-top:6px">${noRefPlateText(ce.noRefPlates)}</div>`:"")+(ce.hkDropped.length?`<div class="callout warn small" style="margin-top:6px">${hkMissingText(ce.hkDropped)}</div>`:"");})()}
     ${(()=>{const ce=computeExpression(); if(!ce.nNoWells) return ""; return `<div class="small" style="color:var(--ink-soft)">${ce.nNoWells} sample × gene combination${ce.nNoWells===1?" has":"s have"} no usable wells left. ${ce.floorOn?`They are set to the floor (${fmtFloor()}) in the analysis.`:"They are left out of the analysis."} You can change this on the Results step.</div>`;})()}
   </div>
   <div class="card">
     <h3>Flagged triplicates</h3>
     <div class="hint">Tick a well to exclude it. A ⚠ marks a replicate when it is the only one whose removal brings the rest within threshold. When more than one would (the values are spread evenly around the middle), the row says “no clear outlier”: there is no basis for picking one, so keeping all of them is usually best. Rows where you excluded a well stay listed so you can undo it.</div>
-    ${flags.length?`<div class="tablewrap"><table><thead><tr><th>Sample</th><th>Primer</th><th>Wells (Cq)</th><th class="num">Spread</th><th>Melt</th><th>Flag</th></tr></thead><tbody>
+    ${flags.length?`<div class="tablewrap"><table><thead><tr>${S.plates.length>1?"<th>Plate</th>":""}<th>Sample</th><th>Primer</th><th>Wells (Cq)</th><th class="num">Spread</th><th>Melt</th><th>Flag</th></tr></thead><tbody>
       ${flags.map(f=>qcRow(f)).join("")}
     </tbody></table></div>`:`<div class="small muted">Nothing flagged at the current thresholds. 🎉</div>`}
   </div>
@@ -1268,7 +1332,7 @@ function qcRow(f){
   if(f.noAmp.length)flag.push(`<span class="pill ntc">${f.noAmp.length} no-amp</span>`);
   const resolved = !f.ctFail && !f.meltBad.length && !f.noAmp.length;
   if(f.nExcl)flag.push(`<span class="pill goi">${f.nExcl} excluded${resolved?" · OK":""}</span>`);
-  return `<tr class="${resolved?'':'flagged'}"><td class="mono">${f.sample}</td><td>${f.primer}</td><td>${wellsHtml}</td>
+  return `<tr class="${resolved?'':'flagged'}">${S.plates.length>1?`<td class="small">${escapeHTML(f.plate)}</td>`:""}<td class="mono">${f.sample}</td><td>${f.primer}</td><td>${wellsHtml}</td>
     <td class="num">${f.range?f.range.toFixed(2):'—'}</td><td class="mono small">${melts}</td><td>${flag.join(" ")}</td></tr>`;
 }
 /* re-render without losing the reader's place: page scroll, scroll inside each table box, open <details> */
@@ -1312,6 +1376,18 @@ function ndFloorCard(ce, rerender){
     <div class="small" style="margin-top:10px;color:var(--ink-soft)">${status}</div>
   </div>`;
 }
+/* Reference Ct cell: one value per plate the sample was normalised on, or why there is none */
+function refCell(r){
+  const multi=S.plates.length>1;
+  const parts=Object.entries(r.refs||{}).map(([pn,v])=>{
+    const iss=(r.refIssues||[]).find(d=>d.plate===pn);
+    const lab=multi?`<span class="small muted">${escapeHTML(pn)}</span> `:"";
+    if(isNum(v)) return lab+fmt(v,2);
+    if(iss) return lab+`<span class="pill warn" title="Left out: no usable Ct for ${escapeHTML(iss.missing.join(", "))}${multi?" on "+escapeHTML(pn):""}">no ${escapeHTML(iss.missing.join(", "))}</span>`;
+    return lab+`<span class="pill warn" title="No reference genes on this plate">no reference</span>`;
+  });
+  return parts.length? parts.join("<br>") : "—";
+}
 function pageResults(){
   const m=$("#main");
   const ce=computeExpression();
@@ -1321,14 +1397,16 @@ function pageResults(){
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 5</div><h2>Results</h2>
     <p>Normalised expression per sample, against the geometric mean of the relative quantities (2^−Ct) of ${S.housekeeping.join(", ")}. Each gene has two values: <span class="mono">−ΔCt</span> (log₂, the value stats run on) and <span class="mono">2^−ΔCt</span> (the linear expression value for plots). These are ΔCt values, so they're on a different scale from a CP2-only log₁₀ spreadsheet — same biology, different ruler.</p></div>
+  ${ce.noRefPlates.length?`<div class="callout warn">${noRefPlateText(ce.noRefPlates)}</div>`:""}
   ${hkd.length?`<div class="callout warn">${hkMissingText(hkd)}</div>`:""}
+  ${S.plates.length>1?`<div class="callout info small">Normalised within each plate: every gene is compared with the reference genes on its own plate (${S.plates.map(pl=>`${escapeHTML(pl.name)}: ${escapeHTML((ce.hkOn[pl.name]||[]).join(", ")||"none")}`).join(" · ")}).${ce.nMultiPlate?` ${ce.nMultiPlate} sample × gene value${ce.nMultiPlate>1?"s were":" was"} measured on more than one plate; ${ce.nMultiPlate>1?"their":"its"} per-plate ΔCt values are averaged.`:""}</div>`:""}
   ${(()=>{const d=sampleList().filter(isDropped); return d.length?`<div class="callout info small"><b>${d.length} sample${d.length>1?"s":""} left out of analysis:</b> ${d.map(s=>`<span class="mono">${s}</span>${(S.meta[s]||{}).name?` (${escapeHTML(S.meta[s].name)})`:""}`).join(", ")}. Change this on the Sample information step.</div>`:"";})()}
   ${ndFloorCard(ce,"pageResults")}
   <div class="card">
     <div class="btnrow" style="margin-bottom:12px">
       <button class="btn primary small" onclick="exportResults()">Download CSV</button>
       <button class="btn small" onclick="exportForR()" title="One row per plant per gene; deltadeltaCq uses the Fold change step settings">Download long CSV for R</button>
-      <span class="small muted">${res.length-hkd.length} samples${hkd.length?` (+${hkd.length} missing a reference gene)`:""} · ${goi.length} genes of interest · each gene shows −ΔCt and 2^−ΔCt${fl?" and 2^(40−Ct)/10":""}</span>
+      <span class="small muted">${res.filter(r=>!r.noRef).length} samples${res.some(r=>r.noRef)?` (+${res.filter(r=>r.noRef).length} with no usable reference)`:""} · ${goi.length} genes of interest · each gene shows −ΔCt and 2^−ΔCt${fl?" and 2^(40−Ct)/10":""}</span>
     </div>
     ${fl?`<div class="small muted" style="margin:-4px 0 10px">Grey italic values were set to the floor (${fmtFloor()}).</div>`:""}
     <div class="tablewrap"><table><thead>
@@ -1336,9 +1414,9 @@ function pageResults(){
         ${goi.map(g=>`<th class="num" colspan="${fl?3:2}" style="text-align:center;border-bottom:1px solid var(--line)">${g}</th>`).join("")}</tr>
       <tr>${goi.map(()=>`<th class="num">−ΔCt</th><th class="num">2^−ΔCt</th>${fl?`<th class="num">2^(40−Ct)/10</th>`:""}`).join("")}</tr>
     </thead><tbody>
-    ${res.map(r=>{const mt=S.meta[r.sample]||{};const noRef=r.hkMissing&&r.hkMissing.length;return `<tr class="${noRef?'dropped':''}">
+    ${res.map(r=>{const mt=S.meta[r.sample]||{};const noRef=r.noRef;return `<tr class="${noRef?'dropped':''}">
       <td class="mono">${r.sample}</td><td>${mt.name||''}</td><td>${mt.genotype||''}</td><td>${mt.condition||''}</td><td>${mt.inoculation||''}</td>
-      <td class="num">${noRef?`<span class="pill warn" title="Left out of the analysis: no usable Ct for ${escapeHTML(r.hkMissing.join(", "))}">no ${escapeHTML(r.hkMissing.join(", "))}</span>`:fmt(r.geoCt,2)}</td>
+      <td class="num">${refCell(r)}</td>
       ${goi.map(g=>{const c=r[g+'__nd']?'num nd':'num'; const tt=r[g+'__nd']==='nd'?' title="No usable wells, set to the floor"':(r[g+'__nd']==='below'?' title="Detected below the floor, raised to the floor"':''); const ex=r[g+'__expr']; return `<td class="${c}"${tt}>${fmt(r[g+'__ndct'])}</td><td class="${c}"${tt}>${isNum(ex)&&ex>0&&ex<0.0001?ex.toExponential(1):fmt(ex,4)}</td>${fl?`<td class="${c}"${tt}>${fmt(r[g+'__paper'],r[g+'__paper']>=100?0:2)}</td>`:""}`;}).join("")}
     </tr>`}).join("")}
     </tbody></table></div>
@@ -1390,11 +1468,16 @@ function rExportCard(){
 function ndLabel(v){ return v==="nd"?"not detected (floor)":(v==="below"?"below floor (floor)":"detected"); }
 function exportResults(){
   const {res,goi,floorOn}=computeExpression();
-  const head=["cDNA","Sample","Genotype","Condition","Inoculation","geomean_Ct","n_HK"];
+  const multi=S.plates.length>1, pls=S.plates.map(pl=>pl.name);
+  const ce=computeExpression();
+  // reference Ct: one column per plate when there are several (normalisation is within plate)
+  const head=["cDNA","Sample","Genotype","Condition","Inoculation",...(multi? pls.map(pn=>"refCt_"+pn) : ["geomean_Ct","n_HK"])];
   goi.forEach(g=>{head.push(g+"_negDCt",g+"_DCt",g+"_expr_2negDCt"); if(floorOn) head.push(g+"_expr_2pow40minusCt_div10",g+"_status");});
   const rows=[head];
   for(const r of res){const mt=S.meta[r.sample]||{};
-    const row=[r.sample,mt.name||"",mt.genotype||"",mt.condition||"",mt.inoculation||"",round(r.geoCt,4),r.nHK];
+    const pn0=pls[0];
+    const row=[r.sample,mt.name||"",mt.genotype||"",mt.condition||"",mt.inoculation||"",
+      ...(multi? pls.map(pn=>round((r.refs||{})[pn],4)) : [round(r.geoCt,4), isNum(r.geoCt)?(ce.hkOn[pn0]||[]).length:""])];
     goi.forEach(g=>{row.push(round(r[g+"__ndct"],6),round(r[g+"__dct"],6),round(r[g+"__expr"],10)); if(floorOn) row.push(round(r[g+"__paper"],6), isNum(r[g+"__ndct"])?ndLabel(r[g+"__nd"]):"");});
     rows.push(row);
   }
@@ -1870,14 +1953,12 @@ const DEMO_PLATEA = [["A01",24.4026,81],["A02",22.5115,81],["A03",22.5189,81],["
 function loadDemo(){
   resetAll(true);
   S.experiment="SR_pho2_PlateA";
-  S.layoutMode="grid";
   const wells=DEMO_PLATEA.map(([well,cq,melt])=>({well, row:well[0], col:parseInt(well.slice(1),10), cq:(cq===""?null:cq), melt:(melt===""?null:melt)}));
-  S.rowsN=16;S.cols=24;
-  const plate={name:"PlateA", wells, rowSample:{}};
+  const plate=ensureLayout({name:"PlateA", wells});
   S.plates=[plate];
   // primers
   const order=["UbiQ","GAPDH","CP2","IPS1","PHO2","RiEF1a","AM3"]; // PT11 (cols 22-24) never amplified — left unassigned
-  S.primerByCol={}; let c=1; for(const p of order){for(let k=0;k<3;k++){S.primerByCol[c++]=p;}}
+  let c=1; for(const p of order){for(let k=0;k<3;k++){plate.primerByCol[c++]=p;}}
   refreshPrimerList();
   S.housekeeping=["UbiQ","GAPDH","CP2"];
   // samples
@@ -1896,9 +1977,9 @@ function loadDemo(){
 }
 function resetAll(quiet){
   if(!quiet && !confirm("Clear everything and start over?"))return;
-  Object.assign(S,{experiment:"",plates:[],cols:24,rowsN:16,primerByCol:{},primers:[],housekeeping:[],ntcRows:[],excluded:new Set(),meta:{},ctThreshold:0.5,meltTol:1.0,layoutMode:"grid",override:{},mapAssign:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
+  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),meta:{},ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
   S._paintSample="";S._paintPrimer="";S._anchor=null;
-  S._primerText=null;S._repN=3;S._sPrefix="";S._sStart=1;S._prevPlate=0;
+  S._primerText=null;S._repN=3;S._sPrefix="";S._sStart=1;S._curPlate=0;
   S._projId=null;S._projName="";
   STEP=0; S._view="workflow"; if(!quiet)render();
 }
@@ -1906,7 +1987,7 @@ function resetAll(quiet){
 /* ============================================================
    PART 3 — projects: save / load / dashboard
    ============================================================ */
-const PERSIST_KEYS=["experiment","plates","cols","rowsN","primerByCol","primers","housekeeping","ntcRows","meta","ctThreshold","meltTol","layoutMode","override","mapAssign","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
+const PERSIST_KEYS=["experiment","plates","primers","housekeeping","meta","ctThreshold","meltTol","override","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
 function serializeProject(){
   const o={_format:"qpcr-project-v1", savedAt:new Date().toISOString()};
   for(const k of PERSIST_KEYS) o[k]=S[k];
@@ -1917,6 +1998,18 @@ function restoreProject(o){
   if(!o||o._format!=="qpcr-project-v1") throw new Error("This doesn't look like a saved qPCR project file.");
   resetAll(true);
   for(const k of PERSIST_KEYS){ if(k in o) S[k]=o[k]; }
+  // projects saved before per-plate layouts kept one layout for all plates: give each plate a copy
+  for(const pl of S.plates||[]){
+    if(pl.layoutMode==null){
+      pl.layoutMode=o.layoutMode||"grid";
+      pl.primerByCol=JSON.parse(JSON.stringify(o.primerByCol||{}));
+      pl.mapAssign=JSON.parse(JSON.stringify(o.mapAssign||{}));
+      pl.ntcRows=(o.ntcRows||[]).slice();
+      if(o.rowsN) pl.rowsN=o.rowsN; if(o.cols) pl.cols=o.cols;
+    }
+    ensureLayout(pl);
+  }
+  refreshPrimerList();
   S.excluded=new Set(o.excluded||[]);
   S._view="workflow"; STEP=1;
 }
