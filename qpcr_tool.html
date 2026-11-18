@@ -463,7 +463,15 @@ function computeExpression(){
   // reference Ct per sample (geomean of housekeeping RQs, on the Ct scale),
   // and its mean across samples (anchor for the 2^(40−Ct)/10 scale)
   const geo={};
-  for(const s of samples){ const hv=hk.map(h=>meanCt[s][h]).filter(isNum); geo[s]=refCtFromCts(hv); }
+  // A sample needs every selected reference gene. Averaging over whichever genes are left would
+  // shift its baseline by the gap between the missing gene and the rest (reference genes often
+  // differ by several cycles), so a sample missing one is left out of the analysis instead.
+  const hkDropped=[];
+  for(const s of samples){
+    const miss=hk.filter(h=>!isNum(meanCt[s][h]));
+    if(hk.length && miss.length){ geo[s]=null; hkDropped.push({sample:s, missing:miss}); }
+    else geo[s]=refCtFromCts(hk.map(h=>meanCt[s][h]));
+  }
   const meanRefCt = mean(Object.values(geo));
   const floorOn = !!S.ndFloor && isNum(meanRefCt);
   const F = ndFloorVal();
@@ -492,9 +500,18 @@ function computeExpression(){
     }
     res.push(rec);
   }
-  return {res, goi, samples, meanRefCt, ndctFloor, floorOn, nNoWells, nND, nBelow};
+  return {res, goi, samples, meanRefCt, ndctFloor, floorOn, nNoWells, nND, nBelow, hkDropped};
 }
 
+/* message for samples left out because a reference gene has no usable Ct */
+function hkMissingText(list){
+  const items=list.map(d=>`<span class="mono">${escapeHTML(d.sample)}</span> (no ${escapeHTML(d.missing.join(", "))})`).join(", ");
+  return `<b>${list.length} sample${list.length>1?"s are":" is"} left out of the analysis because a reference gene has no usable Ct:</b> ${items}. `+
+    (list.length>1
+      ? `Normalising them to the remaining reference genes would shift their baseline, so they get no ΔCt, statistics, fold change or graph points. To keep them, `
+      : `Normalising it to the remaining reference genes would shift its baseline, so it gets no ΔCt, statistics, fold change or graph points. To keep it, `)+
+    `re-include wells on the Check &amp; exclude step, or untick that reference gene for every sample on the Plate layout step.`;
+}
 /* ---------- statistics ---------- */
 function gammaln(x){const c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,0.1208650973866179e-2,-0.5395239384953e-5];let y=x,t=x+5.5;t-=(x+0.5)*Math.log(t);let s=1.000000000190015;for(let j=0;j<6;j++){y++;s+=c[j]/y;}return -t+Math.log(2.5066282746310005*s/x);}
 function gammp(a,x){ if(x<=0)return 0; if(x<a+1){let ap=a,sum=1/a,del=1/a;for(let n=1;n<=300;n++){ap++;del*=x/ap;sum+=del;if(Math.abs(del)<Math.abs(sum)*1e-13)break;}return sum*Math.exp(-x+a*Math.log(x)-gammaln(a));}else{const FP=1e-300;let b=x+1-a,c=1/FP,d=1/b,h=d;for(let i=1;i<=300;i++){const an=-i*(i-a);b+=2;d=an*d+b;if(Math.abs(d)<FP)d=FP;c=b+an/c;if(Math.abs(c)<FP)c=FP;d=1/d;const del=d*c;h*=del;if(Math.abs(del-1)<1e-13)break;}return 1-Math.exp(-x+a*Math.log(x)-gammaln(a))*h;}}
@@ -742,6 +759,7 @@ function setFoot(){
   const nSamp=sampleList().length; if(nSamp) parts.push(nSamp+" samples");
   if(S.excluded.size) parts.push(S.excluded.size+" wells excluded");
   const nDrop=(S.dropSamples||[]).filter(s=>sampleList().includes(s)).length; if(nDrop) parts.push(nDrop+" sample"+(nDrop>1?"s":"")+" left out");
+  if(S.housekeeping.length && S.plates.length){ const nh=computeExpression().hkDropped.length; if(nh) parts.push(nh+" sample"+(nh>1?"s":"")+" missing a reference gene"); }
   if(S.ndFloor) parts.push("non-detects set to "+fmtFloor());
   $("#footstatus").textContent = parts.length? parts.join("  ·  ") : "No data loaded";
   $("#backBtn").disabled = STEP===0;
@@ -1209,6 +1227,7 @@ function pageQC(){
       <div class="field" style="width:170px"><label>Melt temp tolerance <span class="note">°C from triplet</span></label><input type="number" step="0.5" value="${S.meltTol}" oninput="S.meltTol=parseFloat(this.value)||1;pageQC()"></div>
       <div class="small muted" style="margin-bottom:14px">${flags.length} groups flagged · ${S.excluded.size} wells excluded</div>
     </div>
+    ${(()=>{const ce=computeExpression(); return ce.hkDropped.length?`<div class="callout warn small" style="margin-top:6px">${hkMissingText(ce.hkDropped)}</div>`:"";})()}
     ${(()=>{const ce=computeExpression(); if(!ce.nNoWells) return ""; return `<div class="small" style="color:var(--ink-soft)">${ce.nNoWells} sample × gene combination${ce.nNoWells===1?" has":"s have"} no usable wells left. ${ce.floorOn?`They are set to the floor (${fmtFloor()}) in the analysis.`:"They are left out of the analysis."} You can change this on the Results step.</div>`;})()}
   </div>
   <div class="card">
@@ -1279,18 +1298,18 @@ function pageResults(){
   const ce=computeExpression();
   const {res,goi}=ce;
   const fl=ce.floorOn;
-  const anyMissingHK=res.some(r=>r.hkMissing&&r.hkMissing.length);
+  const hkd=ce.hkDropped;
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 5</div><h2>Results</h2>
     <p>Normalised expression per sample, against the geometric mean of the relative quantities (2^−Ct) of ${S.housekeeping.join(", ")}. Each gene has two values: <span class="mono">−ΔCt</span> (log₂, the value stats run on) and <span class="mono">2^−ΔCt</span> (the linear expression value for plots). These are ΔCt values, so they're on a different scale from a CP2-only log₁₀ spreadsheet — same biology, different ruler.</p></div>
-  ${anyMissingHK?`<div class="callout warn"><b>Heads up:</b> some samples are missing a housekeeping gene, so their reference uses fewer genes. They're marked below.</div>`:""}
+  ${hkd.length?`<div class="callout warn">${hkMissingText(hkd)}</div>`:""}
   ${(()=>{const d=sampleList().filter(isDropped); return d.length?`<div class="callout info small"><b>${d.length} sample${d.length>1?"s":""} left out of analysis:</b> ${d.map(s=>`<span class="mono">${s}</span>${(S.meta[s]||{}).name?` (${escapeHTML(S.meta[s].name)})`:""}`).join(", ")}. Change this on the Sample information step.</div>`:"";})()}
   ${ndFloorCard(ce,"pageResults")}
   <div class="card">
     <div class="btnrow" style="margin-bottom:12px">
       <button class="btn primary small" onclick="exportResults()">Download CSV</button>
       <button class="btn small" onclick="exportForR()" title="One row per plant per gene; deltadeltaCq uses the Fold change step settings">Download long CSV for R</button>
-      <span class="small muted">${res.length} samples · ${goi.length} genes of interest · each gene shows −ΔCt and 2^−ΔCt${fl?" and 2^(40−Ct)/10":""}</span>
+      <span class="small muted">${res.length-hkd.length} samples${hkd.length?` (+${hkd.length} missing a reference gene)`:""} · ${goi.length} genes of interest · each gene shows −ΔCt and 2^−ΔCt${fl?" and 2^(40−Ct)/10":""}</span>
     </div>
     ${fl?`<div class="small muted" style="margin:-4px 0 10px">Grey italic values were set to the floor (${fmtFloor()}).</div>`:""}
     <div class="tablewrap"><table><thead>
@@ -1298,9 +1317,9 @@ function pageResults(){
         ${goi.map(g=>`<th class="num" colspan="${fl?3:2}" style="text-align:center;border-bottom:1px solid var(--line)">${g}</th>`).join("")}</tr>
       <tr>${goi.map(()=>`<th class="num">−ΔCt</th><th class="num">2^−ΔCt</th>${fl?`<th class="num">2^(40−Ct)/10</th>`:""}`).join("")}</tr>
     </thead><tbody>
-    ${res.map(r=>{const mt=S.meta[r.sample]||{};return `<tr>
+    ${res.map(r=>{const mt=S.meta[r.sample]||{};const noRef=r.hkMissing&&r.hkMissing.length;return `<tr class="${noRef?'dropped':''}">
       <td class="mono">${r.sample}</td><td>${mt.name||''}</td><td>${mt.genotype||''}</td><td>${mt.condition||''}</td><td>${mt.inoculation||''}</td>
-      <td class="num">${fmt(r.geoCt,2)}${r.hkMissing&&r.hkMissing.length?` <span class="pill warn">${r.nHK}HK</span>`:''}</td>
+      <td class="num">${noRef?`<span class="pill warn" title="Left out of the analysis: no usable Ct for ${escapeHTML(r.hkMissing.join(", "))}">no ${escapeHTML(r.hkMissing.join(", "))}</span>`:fmt(r.geoCt,2)}</td>
       ${goi.map(g=>{const c=r[g+'__nd']?'num nd':'num'; const tt=r[g+'__nd']==='nd'?' title="No usable wells, set to the floor"':(r[g+'__nd']==='below'?' title="Detected below the floor, raised to the floor"':''); const ex=r[g+'__expr']; return `<td class="${c}"${tt}>${fmt(r[g+'__ndct'])}</td><td class="${c}"${tt}>${isNum(ex)&&ex>0&&ex<0.0001?ex.toExponential(1):fmt(ex,4)}</td>${fl?`<td class="${c}"${tt}>${fmt(r[g+'__paper'],r[g+'__paper']>=100?0:2)}</td>`:""}`;}).join("")}
     </tr>`}).join("")}
     </tbody></table></div>
