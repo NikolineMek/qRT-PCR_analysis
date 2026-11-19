@@ -407,7 +407,7 @@ function setBgRef(bg,g){ S.bgRef=S.bgRef||{}; S.bgRef[bg]=g; }
 function goiList(){ return S.primers.filter(p=>!S.housekeeping.includes(p)); }
 
 /* ---------- QC: flag technical-rep outliers & melt anomalies ---------- */
-function qcGroups(){
+function qcGroups(all){
   const long = buildLong();
   const groups={};
   for(const r of long){
@@ -439,7 +439,7 @@ function qcGroups(){
     const noAmp = g.wells.filter(w=>!w.excluded && !w.nd && w.cq==null);
     const nExcl = g.wells.filter(w=>w.excluded).length, nND = g.wells.filter(w=>w.nd).length;
     // groups where the user excluded or marked a well stay listed, so the row doesn't vanish and can be undone
-    if(ctFail || meltBad.length || noAmp.length || nExcl || nND){
+    if(all || ctFail || meltBad.length || noAmp.length || nExcl || nND){
       out.push({...g, range, ctFail, ctOutlier, ctAmbiguous, nExcl, nND, meltBad:meltBad.map(w=>w.well), noAmp:noAmp.map(w=>w.well)});
     }
   }
@@ -1409,7 +1409,9 @@ function copyDownMeta(){
 /* ---------- Step 3: Check & exclude ---------- */
 function pageQC(){
   const m=$("#main");
-  const flags=qcGroups();
+  const flags=qcGroups(false);
+  const rowsShown=S._qcShowAll? qcGroups(true) : flags;
+  S._qcRows=rowsShown;   // group-level boxes refer to rows by index
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 4</div><h2>Check &amp; exclude wells</h2>
     <p>The tool flags triplicates whose Cq spread is over the threshold, melt temperatures that don't match their triplet, and wells that didn't amplify. You decide what to drop — nothing is removed automatically.</p></div>
@@ -1423,10 +1425,11 @@ function pageQC(){
     ${(()=>{const ce=computeExpression(); if(!ce.nNoWells) return ""; return `<div class="small" style="color:var(--ink-soft)">${ce.nNoWells} sample × gene combination${ce.nNoWells===1?" has":"s have"} no usable wells left. ${ce.floorOn?`They are set to the floor (${fmtFloor()}) in the analysis.`:"They are left out of the analysis."} You can change this on the Results step.</div>`;})()}
   </div>
   <div class="card">
-    <h3>Flagged triplicates</h3>
+    <div class="row" style="justify-content:space-between;align-items:center"><h3>${S._qcShowAll?"All sample × primer combinations":"Flagged triplicates"}</h3>
+      <label class="tag ${S._qcShowAll?'on':''}" style="margin:0"><input type="checkbox" ${S._qcShowAll?'checked':''} onchange="S._qcShowAll=this.checked;rerenderKeepingPlace(pageQC)"> Show all sample × primer combinations</label></div>
     <div class="hint">Each well has two boxes. <b>Excl.</b> removes it completely: it counts as missing data, and if every well of a sample × gene is excluded that value is left out (never floored). <b>ND</b> marks it as not detected, like a well that didn't amplify: if no replicate of that sample × gene is detected, the value gets the floor (when the floor is on, on the Results step). ${S.ndWells.size&&!S.ndFloor?`<b style="color:var(--amber)">The floor is off, so not-detected values are currently left out.</b> `:""}A ⚠ marks a replicate when it is the only one whose removal brings the rest within threshold. When more than one would (the values are spread evenly around the middle), the row says “no clear outlier”: there is no basis for picking one, so keeping all of them is usually best. Rows where you excluded or marked a well stay listed so you can undo it.</div>
-    ${flags.length?`<div class="tablewrap"><table><thead><tr>${S.plates.length>1?"<th>Plate</th>":""}<th>Sample</th><th>Primer</th><th>Wells (Cq)</th><th class="num">Spread</th><th>Melt</th><th>Flag</th></tr></thead><tbody>
-      ${flags.map(f=>qcRow(f)).join("")}
+    ${rowsShown.length?`<div class="tablewrap"><table><thead><tr>${S.plates.length>1?"<th>Plate</th>":""}<th>Sample</th><th>Primer</th><th title="Apply to every replicate of this sample × primer">All wells</th><th>Wells (Cq)</th><th class="num">Spread</th><th>Melt</th><th>Flag</th></tr></thead><tbody>
+      ${rowsShown.map((f,i)=>qcRow(f,i)).join("")}
     </tbody></table></div>`:`<div class="small muted">Nothing flagged at the current thresholds. 🎉</div>`}
   </div>
   <div class="card">
@@ -1434,7 +1437,7 @@ function pageQC(){
   </div>`;
   renderAllWells();
 }
-function qcRow(f){
+function qcRow(f,i){
   const wellsHtml=f.wells.map(w=>{
     const ex=S.excluded.has(w.key), nd=!ex&&S.ndWells.has(w.key);
     const isOut=f.ctOutlier===w.well;
@@ -1455,7 +1458,10 @@ function qcRow(f){
   if(f.noAmp.length)flag.push(`<span class="pill ntc">${f.noAmp.length} no-amp</span>`);
   const resolved = !f.ctFail && !f.meltBad.length && !f.noAmp.length;
   if(f.nExcl||f.nND)flag.push(`<span class="pill goi">${[f.nExcl?f.nExcl+" excluded":"",f.nND?f.nND+" ND":""].filter(Boolean).join(", ")}${resolved?" · OK":""}</span>`);
-  return `<tr class="${resolved?'':'flagged'}">${S.plates.length>1?`<td class="small">${escapeHTML(f.plate)}</td>`:""}<td class="mono">${f.sample}</td><td>${f.primer}</td><td>${wellsHtml}</td>
+  const allEx=f.wells.every(w=>S.excluded.has(w.key)), allND=f.wells.every(w=>!S.excluded.has(w.key)&&S.ndWells.has(w.key));
+  const groupBoxes=`<label class="small" style="display:flex;gap:3px;align-items:center;white-space:nowrap;cursor:pointer" title="Exclude every replicate: missing data, never floored"><input type="checkbox" ${allEx?'checked':''} onchange="toggleGroup(${i},'ex')">Excl. all</label>
+    <label class="small" style="display:flex;gap:3px;align-items:center;white-space:nowrap;cursor:pointer" title="Mark every replicate not detected: the value gets the floor when the floor is on"><input type="checkbox" ${allND?'checked':''} onchange="toggleGroup(${i},'nd')">ND all</label>`;
+  return `<tr class="${resolved?'':'flagged'}">${S.plates.length>1?`<td class="small">${escapeHTML(f.plate)}</td>`:""}<td class="mono">${f.sample}</td><td>${f.primer}</td><td>${groupBoxes}</td><td>${wellsHtml}</td>
     <td class="num">${f.range?f.range.toFixed(2):'—'}</td><td class="mono small">${melts}</td><td>${flag.join(" ")}</td></tr>`;
 }
 /* re-render without losing the reader's place: page scroll, scroll inside each table box, open <details> */
@@ -1470,6 +1476,18 @@ function rerenderKeepingPlace(fn){
 }
 /* a well is either excluded (missing data) or marked not detected (eligible for the floor), not both */
 function toggleExclude(key){ if(S.excluded.has(key))S.excluded.delete(key); else { S.excluded.add(key); S.ndWells.delete(key); } rerenderKeepingPlace(pageQC); setFoot(); touchAutosave(); }
+/* whole sample × primer: if every replicate is already in that state, clear it; otherwise set all of them */
+function toggleGroup(i,mode){
+  const f=(S._qcRows||[])[i]; if(!f) return;
+  const keys=f.wells.map(w=>w.key);
+  const on = mode==="ex" ? keys.every(k=>S.excluded.has(k)) : keys.every(k=>!S.excluded.has(k)&&S.ndWells.has(k));
+  for(const k of keys){
+    if(on){ (mode==="ex"?S.excluded:S.ndWells).delete(k); }
+    else if(mode==="ex"){ S.excluded.add(k); S.ndWells.delete(k); }
+    else { S.ndWells.add(k); S.excluded.delete(k); }
+  }
+  rerenderKeepingPlace(pageQC); setFoot(); touchAutosave();
+}
 function toggleND(key){ if(S.ndWells.has(key))S.ndWells.delete(key); else { S.ndWells.add(key); S.excluded.delete(key); } rerenderKeepingPlace(pageQC); setFoot(); touchAutosave(); }
 function renderAllWells(){
   const el=$("#allWells"); if(!el)return;
