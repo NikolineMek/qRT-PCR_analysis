@@ -478,6 +478,7 @@ function computeExpression(){
   // plate×sample×primer with at least one well that wasn't excluded. A combination whose wells were all
   // excluded is missing data and is never floored; no-amplification and not-detected wells do count.
   const ran = new Set(all.filter(r=>!r.excluded).map(r=>K(r.plate,r.sample,r.primer)));
+  const anyWells = new Set(all.map(r=>K(r.plate,r.sample,r.primer)));   // including excluded wells (for the export's status)
   syncBg();
   const samples = analysisSamples();
   const hkSel = S.housekeeping.slice();
@@ -487,6 +488,7 @@ function computeExpression(){
   const byKey={};
   for(const r of long) (byKey[K(r.plate,r.sample,r.primer)] ||= []).push(r.cq);
   const ctOf=(p,s,g)=>{ const a=byKey[K(p,s,g)]; return a&&a.length? mean(a) : null; };
+  const nOf=(p,s,g)=>{ const a=byKey[K(p,s,g)]; return a? a.length : 0; };
   // reference genes per plate: the selected ones that were run on that plate
   const plateNames = S.plates.map(pl=>pl.name);
   const onPlate = new Set(all.map(r=>r.plate+"||"+r.primer));
@@ -523,12 +525,20 @@ function computeExpression(){
     const rec={sample:s, refs, geoCt: refVals.length? mean(refVals) : null,
                noRef: !refVals.length, refIssues: hkDropped.filter(d=>d.sample===s)};
     for(const g of goi){
-      const dcts=[], cts=[]; let ndRun=false;
+      const dcts=[], cts=[], usedRefs=[], plates=[]; let ndRun=false, nW=0;
       for(const pn in refs){
         if(!ran.has(K(pn,s,g)) || !isNum(refs[pn])) continue;
+        plates.push(pn);
         const c=ctOf(pn,s,g);
-        if(isNum(c)){ dcts.push(c-refs[pn]); cts.push(c); } else ndRun=true;
+        if(isNum(c)){ dcts.push(c-refs[pn]); cts.push(c); usedRefs.push(refs[pn]); nW+=nOf(pn,s,g); } else ndRun=true;
       }
+      // where the gene was run for this sample, and why there may be no value (for the export)
+      const ranOn=S.plates.map(pl=>pl.name).filter(pn=>ran.has(K(pn,s,g)));
+      const wellsOn=S.plates.map(pl=>pl.name).filter(pn=>anyWells.has(K(pn,s,g)));
+      rec[g+"__plates"]= plates.length? plates : (ranOn.length? ranOn : wellsOn);
+      rec[g+"__refct"]= usedRefs.length? mean(usedRefs) : (plates.length? mean(plates.map(pn=>refs[pn])) : null);
+      rec[g+"__nwells"]=nW;
+      rec[g+"__why"]= !wellsOn.length? "not_run" : !ranOn.length? "excluded" : !plates.length? "no_reference" : "";
       let dct=null, nd="";
       if(dcts.length){
         dct = mean(dcts);
@@ -1547,7 +1557,7 @@ function pageResults(){
   <div class="card">
     <div class="btnrow" style="margin-bottom:12px">
       <button class="btn primary small" onclick="exportResults()">Download CSV</button>
-      <button class="btn small" onclick="exportForR()" title="One row per plant per gene; deltadeltaCq uses the Fold change step settings">Download long CSV for R</button>
+      <button class="btn small" onclick="exportForR()" title="One row per sample per gene with the expression results and the fold change (calibrator from the Fold change step) and the plate">Download combined long CSV for R</button>
       <span class="small muted">${res.filter(r=>!r.noRef).length} samples${res.some(r=>r.noRef)?` (+${res.filter(r=>r.noRef).length} with no usable reference)`:""} · ${goi.length} genes of interest · each gene shows −ΔCt and 2^−ΔCt${fl?" and 2^(40−Ct)/10":""}</span>
     </div>
     ${fl?`<div class="small muted" style="margin:-4px 0 10px">Grey italic values were set to the floor (${fmtFloor()}).</div>`:""}
@@ -1572,6 +1582,9 @@ function ctrlFloorWarning(fc, genes){
   return `<div class="callout warn small" style="margin-top:8px">Some control samples are at the floor, so they pull the control mean down and raise every fold change for that gene: ${hits.join("; ")}. Consider a calibrator in which the gene is detected (for example the wild type at the condition where it's expressed).</div>`;
 }
 /* long ("tidy") CSV for R: one row per sample × gene */
+/* One combined long CSV for R: one row per sample × gene with the expression results
+   (Cq, reference Cq, ΔCq, −ΔCq, 2^−ΔCq) and the fold change (ΔΔCq, FC), plus the plate(s) the
+   value comes from. Existing column names are kept so older R scripts still work. */
 function exportForR(){
   const ce=computeExpression(), fc=runFoldChange();
   const fcBy=Object.fromEntries(fc.rows.map(r=>[r.sample,r]));
@@ -1581,18 +1594,24 @@ function exportForR(){
   const ref="geomean_"+S.housekeeping.join("_");
   const anyBg=analysisSamples().some(s=>(S.meta[s]||{}).background);
   const tissueCol=!rHasTissueField();
-  const head=[...(tissueCol?["Tissue"]:[]),"Sample_Nb",...metaFields().map(rColName),"Gene","deltaCq","deltadeltaCq","FC"];
+  const head=[...(tissueCol?["Tissue"]:[]),"Sample_Nb",...metaFields().map(rColName),"Gene","Plate",
+    "Cq_gene","Cq_reference","n_wells","deltaCq","negDeltaCq","RelExpr_2negDeltaCq"];
   if(ce.floorOn) head.push("Expr_2pow40minusCt_div10");
-  head.push("Status","Calibrator","Reference","cDNA"); if(anyBg) head.push("Background");
+  head.push("deltadeltaCq","FC","Status","Calibrator","Reference","cDNA"); if(anyBg) head.push("Background");
   const rows=[head];
   for(const g of ce.goi){ for(const r of ce.res){
     const m=S.meta[r.sample]||{}, f=fcBy[r.sample]||{};
-    const nd=r[g+"__nd"], dct=r[g+"__dct"], rel=f[g+"__rel"];
-    const status= nd==="nd"?"not_detected_floor" : nd==="below"?"below_floor" : isNum(dct)?"detected" : r[g+"__nowells"]?"not_detected" : "no_data";
+    const nd=r[g+"__nd"], dct=r[g+"__dct"], rel=f[g+"__rel"], why=r[g+"__why"];
+    const status= nd==="nd"?"not_detected_floor" : nd==="below"?"below_floor" : isNum(dct)?"detected"
+      : r[g+"__nowells"]?"not_detected" : why==="excluded"?"excluded" : why==="no_reference"?"no_reference" : "no_data";
     const row=[...(tissueCol?[u(S.rTissue)]:[]), u(m.name||r.sample), ...metaFields().map(f=>u(m[f.key])), g,
-      num(dct,6), isNum(rel)? round(-rel,6) : "NA", sig(f[g+"__fc"])];
+      u((r[g+"__plates"]||[]).join(";"))||"NA",
+      nd? "NA" : num(r[g+"__ctmean"],4), num(r[g+"__refct"],4), r[g+"__nwells"]||0,
+      num(dct,6), num(r[g+"__ndct"],6), sig(r[g+"__expr"])];
     if(ce.floorOn) row.push(sig(r[g+"__paper"]));
-    row.push(status, isNum(rel)? u(fc.labelOf(f.calKey)) : "NA", ref, r.sample); if(anyBg) row.push(u(m.background));
+    row.push(isNum(rel)? round(-rel,6) : "NA", sig(f[g+"__fc"]),
+      status, isNum(rel)? u(fc.labelOf(f.calKey)) : "NA", ref, r.sample);
+    if(anyBg) row.push(u(m.background));
     rows.push(row);
   } }
   downloadCSV((S.experiment||"qPCR")+"_long_for_R.csv",rows);
@@ -1604,19 +1623,19 @@ function rColName(f){
   if(legacy && f.label===legacy[0]) return legacy[1];
   const nm=String(f.label).trim().replace(/[^A-Za-z0-9_.]+/g,"_").replace(/^_+|_+$/g,"")||f.key;
   // don't collide with the export's own columns (a column called Tissue replaces the fixed one)
-  const fixed=["sample_nb","gene","deltacq","deltadeltacq","fc","status","calibrator","reference","cdna","background","expr_2pow40minusct_div10"];
+  const fixed=["sample_nb","gene","plate","cq_gene","cq_reference","n_wells","deltacq","negdeltacq","relexpr_2negdeltacq","deltadeltacq","fc","status","calibrator","reference","cdna","background","expr_2pow40minusct_div10"];
   return fixed.includes(nm.toLowerCase())? nm+"_info" : nm;
 }
 /* does a sample-information column take the place of the fixed Tissue column? */
 function rHasTissueField(){ return metaFields().some(f=>rColName(f).toLowerCase()==="tissue"); }
 function rExportCard(){
   return `<div class="card">
-    <h3>Export for R</h3>
-    <div class="hint" style="max-width:76ch">One row per plant per gene, ready for <span class="mono">read.csv()</span> and ggplot (<span class="mono">facet_wrap(~Gene)</span>). Columns: ${rHasTissueField()?"":"Tissue, "}Sample_Nb, ${metaFields().map(f=>escapeHTML(rColName(f))).join(", ")}${metaFields().length?",":""} Gene, deltaCq (gene − reference Ct), deltadeltaCq (deltaCq − calibrator mean), FC (2^−deltadeltaCq), then Status, Calibrator, Reference and cDNA. The calibrator follows the settings above. Missing values are written as NA; the Status column says why.</div>
+    <h3>Combined long CSV for R</h3>
+    <div class="hint" style="max-width:80ch">Expression results and fold change in one file: one row per sample per gene, ready for <span class="mono">read.csv()</span> and ggplot (<span class="mono">facet_wrap(~Gene)</span>). Columns: ${rHasTissueField()?"":"Tissue, "}Sample_Nb, ${metaFields().map(f=>escapeHTML(rColName(f))).join(", ")}${metaFields().length?",":""} Gene, <b>Plate</b> (the plate the value comes from; several are joined with “;”), Cq_gene (mean of the usable replicates), Cq_reference (reference Ct on that plate), n_wells, deltaCq (gene − reference), negDeltaCq (−ΔCq, the value statistics use), RelExpr_2negDeltaCq (2^−ΔCq)${S.ndFloor?", Expr_2pow40minusCt_div10":""}, deltadeltaCq (deltaCq minus the calibrator's mean deltaCq), FC (2^−deltadeltaCq, fold change vs the calibrator above), then Status (detected, not_detected, not_detected_floor, below_floor, excluded, no_reference, no_data), Calibrator, Reference and cDNA. Missing values are written as NA.</div>
     <div class="row" style="align-items:flex-end">
       ${rHasTissueField()?`<div class="small muted" style="margin-bottom:8px;max-width:30ch">Tissue comes from your Tissue column on the Sample information step.</div>`:`<div class="field" style="width:160px;margin-bottom:0"><label>Tissue <span class="note">fills the Tissue column</span></label><input type="text" value="${escapeHTML(S.rTissue||"")}" placeholder="e.g. Root" oninput="S.rTissue=this.value"></div>`}
       <label class="tag ${S.rUnderscore?'on':''}" style="margin-bottom:0"><input type="checkbox" ${S.rUnderscore?'checked':''} onchange="S.rUnderscore=this.checked;this.parentNode.classList.toggle('on',this.checked)"> Spaces → underscores (WT_TNG67)</label>
-      <button class="btn primary small" onclick="exportForR();touchAutosave()">Download long CSV for R</button>
+      <button class="btn primary small" onclick="exportForR();touchAutosave()">Download combined CSV (expression + fold change)</button>
     </div>
   </div>`;
 }
