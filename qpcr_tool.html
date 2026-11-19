@@ -858,7 +858,19 @@ function maxReachable(){
   if(m>=6) m=7;
   return m;
 }
-function go(d){ const t=STEP+d; if(t<0)return; if(t>maxReachable())return; STEP=t; render(); window.scrollTo(0,0); }
+function go(d){
+  if(d>0 && STEP>=STEP_NAMES.length-1){ finishProject(); return; }   // "Done" on the last step
+  const t=STEP+d; if(t<0)return; if(t>maxReachable())return; STEP=t; render(); window.scrollTo(0,0);
+}
+/* Done: save the project, then show the project list with a confirmation */
+function finishProject(){
+  const ok=saveProject();
+  if(!ok) return;
+  S._flash = ok==="file"
+    ? "Browser storage isn't available here, so the project was downloaded as a file. Open it again with “Open a project file…”."
+    : `Saved “${S._projName}”. Reopen it below whenever you want to change something.`;
+  showDashboard(); window.scrollTo(0,0);
+}
 function setFoot(){
   const parts=[];
   if(S.experiment) parts.push(S.experiment);
@@ -872,8 +884,9 @@ function setFoot(){
   if(S.ndFloor) parts.push("non-detects set to "+fmtFloor());
   $("#footstatus").textContent = parts.length? parts.join("  ·  ") : "No data loaded";
   $("#backBtn").disabled = STEP===0;
-  $("#nextBtn").disabled = STEP>=maxReachable();
-  $("#nextBtn").textContent = STEP>=STEP_NAMES.length-1 ? "Done" : "Next";
+  const last = STEP>=STEP_NAMES.length-1;
+  $("#nextBtn").disabled = !last && STEP>=maxReachable();
+  $("#nextBtn").textContent = last ? "Done — save project" : "Next";
 }
 function render(){
   if(S._view==="dashboard"){
@@ -2215,12 +2228,12 @@ function loadIndex(){ try{ return JSON.parse(localStorage.getItem("qpcr_index")|
 function saveIndex(idx){ localStorage.setItem("qpcr_index", JSON.stringify(idx)); }
 function newId(){ return "p"+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
 function saveProject(){
-  if(!S.plates.length){ toast("Nothing to save yet — load some data first."); return; }
-  if(!lsAvailable()){ toast("Browser storage is blocked here — use “Download project file” instead."); downloadProjectFile(); return; }
+  if(!S.plates.length){ toast("Nothing to save yet — load some data first."); return false; }
+  if(!lsAvailable()){ toast("Browser storage is blocked here — use “Download project file” instead."); downloadProjectFile(); return "file"; }
   let name=S._projName;
   if(!S._projId){
     name=prompt("Name this project:", S.experiment||"qPCR analysis");
-    if(name==null) return;
+    if(name==null) return false;
     S._projId=newId(); S._projName=name;
   }
   const data=serializeProject();
@@ -2230,7 +2243,8 @@ function saveProject(){
     idx.unshift({id:S._projId,name:S._projName,savedAt:data.savedAt,nPlates:S.plates.length,nSamples:sampleList().length});
     saveIndex(idx);
     toast("Saved “"+S._projName+"”");
-  }catch(e){ toast("Couldn't save to browser (storage full?). Try Download project file."); }
+    return true;
+  }catch(e){ toast("Couldn't save to browser (storage full?). Try Download project file."); return false; }
 }
 function touchAutosave(){ if(S._projId && lsAvailable()){ clearTimeout(S._autoT); S._autoT=setTimeout(()=>{ try{ const d=serializeProject(); localStorage.setItem("qpcr_project_"+S._projId, JSON.stringify(d)); const idx=loadIndex().filter(p=>p.id!==S._projId); idx.unshift({id:S._projId,name:S._projName,savedAt:d.savedAt,nPlates:S.plates.length,nSamples:sampleList().length}); saveIndex(idx);}catch(e){} },700); } }
 function openProject(id){
@@ -2249,9 +2263,11 @@ function showDashboard(){ S._view="dashboard"; render(); }
 function newAnalysis(){ resetAll(true); S._view="workflow"; STEP=0; render(); }
 function pageDashboard(){
   const m=$("#main");
+  const flash=S._flash||""; S._flash="";   // one-time confirmation after Done
   const has=lsAvailable();
   const idx=has?loadIndex():[];
   m.innerHTML=`
+  ${flash?`<div class="callout" style="margin-bottom:18px">✓ ${escapeHTML(flash)}</div>`:""}
   <div class="pagehead"><div class="eyebrow">Projects</div><h2>Your analyses</h2>
     <p>Pick up where you left off — reopen a saved analysis and everything stays interactive: change the housekeeping set, re-run stats, re-plot, re-order the axis. Projects are saved in this browser; use project files to move between computers or to back them up.</p></div>
   <div class="card">
