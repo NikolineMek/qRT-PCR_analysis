@@ -166,7 +166,8 @@ const S = {
   plates: [],          // {name, wells:[{well,row,col,cq,melt}], + its own layout: layoutMode, primerByCol, mapAssign, rowSample, ntcRows, rowsN, cols}
   primers: [],         // ordered unique primer names
   housekeeping: [],    // primer names used as reference
-  excluded: new Set(), // "plateName|well" excluded by user
+  excluded: new Set(), // "plateName|well" excluded by user: missing data, never floored
+  ndWells: new Set(),  // "plateName|well" marked not detected by user: treated like no amplification (eligible for the floor)
   meta: {},            // sampleId -> {name, <field key>: value, …}
   metaFields: null,    // editable sample-information columns [{key,label}]; see defaultMetaFields()
   ctThreshold: 0.5,
@@ -340,7 +341,7 @@ function buildLong(){
       const key=plate.name+"|"+w.well;
       rows.push({plate:plate.name, well:w.well, row:w.row, col:w.col,
                  sample, primer, cq:w.cq, melt:w.melt,
-                 excluded:S.excluded.has(key), key});
+                 excluded:S.excluded.has(key), nd:S.ndWells.has(key)&&!S.excluded.has(key), key});
     }
   }
   return rows;
@@ -415,7 +416,7 @@ function qcGroups(){
   }
   const out=[];
   for(const g of Object.values(groups)){
-    const kept = g.wells.filter(w=>!w.excluded && isNum(w.cq));
+    const kept = g.wells.filter(w=>!w.excluded && !w.nd && isNum(w.cq));
     const cqs = kept.map(w=>w.cq);
     const range = cqs.length>1 ? Math.max(...cqs)-Math.min(...cqs) : 0;
     const ctFail = kept.length>=2 && range>S.ctThreshold;
@@ -435,11 +436,11 @@ function qcGroups(){
     const melts = kept.map(w=>w.melt).filter(isNum);
     const med = median(melts);
     const meltBad = kept.filter(w=> (isNum(w.melt)&&isNum(med)&&Math.abs(w.melt-med)>S.meltTol) || (w.melt==null&&melts.length>0));
-    const noAmp = g.wells.filter(w=>!w.excluded && w.cq==null);
-    const nExcl = g.wells.filter(w=>w.excluded).length;
-    // groups where the user excluded a well stay listed, so the row doesn't vanish and can be undone
-    if(ctFail || meltBad.length || noAmp.length || nExcl){
-      out.push({...g, range, ctFail, ctOutlier, ctAmbiguous, nExcl, meltBad:meltBad.map(w=>w.well), noAmp:noAmp.map(w=>w.well)});
+    const noAmp = g.wells.filter(w=>!w.excluded && !w.nd && w.cq==null);
+    const nExcl = g.wells.filter(w=>w.excluded).length, nND = g.wells.filter(w=>w.nd).length;
+    // groups where the user excluded or marked a well stay listed, so the row doesn't vanish and can be undone
+    if(ctFail || meltBad.length || noAmp.length || nExcl || nND){
+      out.push({...g, range, ctFail, ctOutlier, ctAmbiguous, nExcl, nND, meltBad:meltBad.map(w=>w.well), noAmp:noAmp.map(w=>w.well)});
     }
   }
   return out.sort((a,b)=> (b.ctFail-a.ctFail) || (b.range-a.range));
@@ -471,9 +472,12 @@ function fmtFloor(){ return String(round(ndFloorVal(),4)); }
    run on more than one plate, the per-plate ΔCt values are averaged (on the log scale). */
 function computeExpression(){
   const all = buildLong();
-  const long = all.filter(r=>!r.excluded && isNum(r.cq));
+  // usable = not excluded, not marked not-detected, and has a Cq
+  const long = all.filter(r=>!r.excluded && !r.nd && isNum(r.cq));
   const K=(p,s,g)=>p+"||"+s+"||"+g;
-  const ran = new Set(all.map(r=>K(r.plate,r.sample,r.primer))); // plate×sample×primer with any wells at all
+  // plate×sample×primer with at least one well that wasn't excluded. A combination whose wells were all
+  // excluded is missing data and is never floored; no-amplification and not-detected wells do count.
+  const ran = new Set(all.filter(r=>!r.excluded).map(r=>K(r.plate,r.sample,r.primer)));
   syncBg();
   const samples = analysisSamples();
   const hkSel = S.housekeeping.slice();
@@ -852,6 +856,7 @@ function setFoot(){
   if(S.primers.length) parts.push(S.primers.length+" primers");
   const nSamp=sampleList().length; if(nSamp) parts.push(nSamp+" samples");
   if(S.excluded.size) parts.push(S.excluded.size+" wells excluded");
+  if(S.ndWells.size) parts.push(S.ndWells.size+" marked not detected");
   const nDrop=(S.dropSamples||[]).filter(s=>sampleList().includes(s)).length; if(nDrop) parts.push(nDrop+" sample"+(nDrop>1?"s":"")+" left out");
   if(S.housekeeping.length && S.plates.length){ const nh=computeExpression().hkDropped.length; if(nh) parts.push(nh+" sample"+(nh>1?"s":"")+" missing a reference gene"); }
   if(S.ndFloor) parts.push("non-detects set to "+fmtFloor());
@@ -937,6 +942,7 @@ function removePlate(i){
   const nm=S.plates[i].name;
   for(const k of Object.keys(S.override)) if(k.startsWith(nm+"|")) delete S.override[k];
   for(const k of [...S.excluded]) if(k.startsWith(nm+"|")) S.excluded.delete(k);
+  for(const k of [...S.ndWells]) if(k.startsWith(nm+"|")) S.ndWells.delete(k);
   S.plates.splice(i,1);
   if((S._curPlate||0)>=S.plates.length) S._curPlate=Math.max(0,S.plates.length-1);
   refreshPrimerList(); render();
@@ -1411,14 +1417,14 @@ function pageQC(){
     <div class="row">
       <div class="field" style="width:150px"><label>Ct spread threshold <span class="note">cycles</span></label><input type="number" step="0.1" value="${S.ctThreshold}" oninput="S.ctThreshold=parseFloat(this.value)||0.5;pageQC()"></div>
       <div class="field" style="width:170px"><label>Melt temp tolerance <span class="note">°C from triplet</span></label><input type="number" step="0.5" value="${S.meltTol}" oninput="S.meltTol=parseFloat(this.value)||1;pageQC()"></div>
-      <div class="small muted" style="margin-bottom:14px">${flags.filter(f=>f.ctFail||f.meltBad.length||f.noAmp.length).length} groups flagged · ${S.excluded.size} wells excluded</div>
+      <div class="small muted" style="margin-bottom:14px">${flags.filter(f=>f.ctFail||f.meltBad.length||f.noAmp.length).length} groups flagged · ${S.excluded.size} wells excluded${S.ndWells.size?` · ${S.ndWells.size} marked not detected`:""}</div>
     </div>
     ${(()=>{const ce=computeExpression(); return (ce.noRefPlates.length?`<div class="callout warn small" style="margin-top:6px">${noRefPlateText(ce.noRefPlates)}</div>`:"")+(ce.hkDropped.length?`<div class="callout warn small" style="margin-top:6px">${hkMissingText(ce.hkDropped)}</div>`:"");})()}
     ${(()=>{const ce=computeExpression(); if(!ce.nNoWells) return ""; return `<div class="small" style="color:var(--ink-soft)">${ce.nNoWells} sample × gene combination${ce.nNoWells===1?" has":"s have"} no usable wells left. ${ce.floorOn?`They are set to the floor (${fmtFloor()}) in the analysis.`:"They are left out of the analysis."} You can change this on the Results step.</div>`;})()}
   </div>
   <div class="card">
     <h3>Flagged triplicates</h3>
-    <div class="hint">Tick a well to exclude it. A ⚠ marks a replicate when it is the only one whose removal brings the rest within threshold. When more than one would (the values are spread evenly around the middle), the row says “no clear outlier”: there is no basis for picking one, so keeping all of them is usually best. Rows where you excluded a well stay listed so you can undo it.</div>
+    <div class="hint">Each well has two boxes. <b>Excl.</b> removes it completely: it counts as missing data, and if every well of a sample × gene is excluded that value is left out (never floored). <b>ND</b> marks it as not detected, like a well that didn't amplify: if no replicate of that sample × gene is detected, the value gets the floor (when the floor is on, on the Results step). ${S.ndWells.size&&!S.ndFloor?`<b style="color:var(--amber)">The floor is off, so not-detected values are currently left out.</b> `:""}A ⚠ marks a replicate when it is the only one whose removal brings the rest within threshold. When more than one would (the values are spread evenly around the middle), the row says “no clear outlier”: there is no basis for picking one, so keeping all of them is usually best. Rows where you excluded or marked a well stay listed so you can undo it.</div>
     ${flags.length?`<div class="tablewrap"><table><thead><tr>${S.plates.length>1?"<th>Plate</th>":""}<th>Sample</th><th>Primer</th><th>Wells (Cq)</th><th class="num">Spread</th><th>Melt</th><th>Flag</th></tr></thead><tbody>
       ${flags.map(f=>qcRow(f)).join("")}
     </tbody></table></div>`:`<div class="small muted">Nothing flagged at the current thresholds. 🎉</div>`}
@@ -1430,15 +1436,16 @@ function pageQC(){
 }
 function qcRow(f){
   const wellsHtml=f.wells.map(w=>{
-    const ex=S.excluded.has(w.key);
+    const ex=S.excluded.has(w.key), nd=!ex&&S.ndWells.has(w.key);
     const isOut=f.ctOutlier===w.well;
     const meltOut=f.meltBad.includes(w.well);
     const noAmp=w.cq==null;
-    return `<label class="tag ${ex?'':''}" style="margin:2px 4px 2px 0;${ex?'opacity:.5':''}">
-      <input type="checkbox" ${ex?'checked':''} onchange="toggleExclude('${w.key}')">
-      <span class="mono">${w.well}</span>: <span class="mono">${isNum(w.cq)?w.cq.toFixed(2):'—'}</span>
+    return `<span class="tag" style="margin:2px 4px 2px 0;cursor:default;${ex?'opacity:.5;':''}${nd?'border-color:var(--ink-faint);background:#ececec;':''}">
+      <span class="mono">${w.well}</span>: <span class="mono" style="${ex||nd?'text-decoration:line-through':''}">${isNum(w.cq)?w.cq.toFixed(2):'—'}</span>
       ${isOut?'<span class="pill warn">⚠</span>':''}${meltOut?'<span class="pill bad">melt</span>':''}${noAmp?'<span class="pill ntc">no amp</span>':''}
-    </label>`;
+      <label class="small" style="display:inline-flex;gap:2px;align-items:center;margin-left:4px;cursor:pointer" title="Exclude: remove this well completely (missing data, never floored)"><input type="checkbox" ${ex?'checked':''} onchange="toggleExclude('${w.key}')">Excl.</label>
+      <label class="small" style="display:inline-flex;gap:2px;align-items:center;cursor:pointer" title="Not detected: treat like no amplification, so the value can get the floor"><input type="checkbox" ${nd?'checked':''} onchange="toggleND('${w.key}')">ND</label>
+    </span>`;
   }).join("");
   const melts=f.wells.map(w=>isNum(w.melt)?w.melt:'—').join(" / ");
   const flag=[];
@@ -1447,7 +1454,7 @@ function qcRow(f){
   if(f.meltBad.length)flag.push(`<span class="pill bad">melt</span>`);
   if(f.noAmp.length)flag.push(`<span class="pill ntc">${f.noAmp.length} no-amp</span>`);
   const resolved = !f.ctFail && !f.meltBad.length && !f.noAmp.length;
-  if(f.nExcl)flag.push(`<span class="pill goi">${f.nExcl} excluded${resolved?" · OK":""}</span>`);
+  if(f.nExcl||f.nND)flag.push(`<span class="pill goi">${[f.nExcl?f.nExcl+" excluded":"",f.nND?f.nND+" ND":""].filter(Boolean).join(", ")}${resolved?" · OK":""}</span>`);
   return `<tr class="${resolved?'':'flagged'}">${S.plates.length>1?`<td class="small">${escapeHTML(f.plate)}</td>`:""}<td class="mono">${f.sample}</td><td>${f.primer}</td><td>${wellsHtml}</td>
     <td class="num">${f.range?f.range.toFixed(2):'—'}</td><td class="mono small">${melts}</td><td>${flag.join(" ")}</td></tr>`;
 }
@@ -1461,17 +1468,18 @@ function rerenderKeepingPlace(fn){
   document.querySelectorAll("#main .tablewrap").forEach((el,i)=>{ if(boxes[i]!=null) el.scrollTop=boxes[i]; });
   window.scrollTo(0,y);
 }
-function toggleExclude(key){ if(S.excluded.has(key))S.excluded.delete(key); else S.excluded.add(key); rerenderKeepingPlace(pageQC); setFoot(); touchAutosave(); }
+/* a well is either excluded (missing data) or marked not detected (eligible for the floor), not both */
+function toggleExclude(key){ if(S.excluded.has(key))S.excluded.delete(key); else { S.excluded.add(key); S.ndWells.delete(key); } rerenderKeepingPlace(pageQC); setFoot(); touchAutosave(); }
+function toggleND(key){ if(S.ndWells.has(key))S.ndWells.delete(key); else { S.ndWells.add(key); S.excluded.delete(key); } rerenderKeepingPlace(pageQC); setFoot(); touchAutosave(); }
 function renderAllWells(){
   const el=$("#allWells"); if(!el)return;
   const long=buildLong();
-  el.innerHTML=`<div class="tablewrap"><table><thead><tr><th>Plate</th><th>Well</th><th>Sample</th><th>Primer</th><th class="num">Cq</th><th class="num">Melt</th><th>Excl.</th></tr></thead><tbody>
-    ${long.map(r=>`<tr class="${r.excluded?'excluded':''}"><td class="small">${r.plate}</td><td class="mono">${r.well}</td><td class="mono">${r.sample}</td><td>${r.primer}</td>
+  el.innerHTML=`<div class="tablewrap"><table><thead><tr><th>Plate</th><th>Well</th><th>Sample</th><th>Primer</th><th class="num">Cq</th><th class="num">Melt</th><th title="Remove completely (missing data)">Excl.</th><th title="Not detected (eligible for the floor)">ND</th></tr></thead><tbody>
+    ${long.map(r=>`<tr class="${r.excluded||r.nd?'excluded':''}"><td class="small">${r.plate}</td><td class="mono">${r.well}</td><td class="mono">${r.sample}</td><td>${r.primer}</td>
       <td class="num">${isNum(r.cq)?r.cq.toFixed(2):'—'}</td><td class="num">${isNum(r.melt)?r.melt.toFixed(0):'—'}</td>
-      <td><input type="checkbox" ${r.excluded?'checked':''} onchange="toggleExcludeAll('${r.key}')"></td></tr>`).join("")}
+      <td><input type="checkbox" ${r.excluded?'checked':''} onchange="toggleExclude('${r.key}')"></td><td><input type="checkbox" ${r.nd?'checked':''} onchange="toggleND('${r.key}')"></td></tr>`).join("")}
   </tbody></table></div>`;
 }
-function toggleExcludeAll(key){ if(S.excluded.has(key))S.excluded.delete(key); else S.excluded.add(key); rerenderKeepingPlace(pageQC); setFoot(); touchAutosave(); }
 
 /* ---------- Step 4: Results ---------- */
 function ndFloorCard(ce, rerender){
@@ -1484,7 +1492,7 @@ function ndFloorCard(ce, rerender){
       : `Every sample has at least one usable well for every gene, so nothing would change.`);
   return `<div class="card">
     <h3>Samples with no amplification</h3>
-    <div class="hint" style="max-width:76ch">When a gene has no usable wells in a sample (nothing amplified, or every well was excluded), that sample is normally left out. Turn this on to give it a small fixed value instead, following Güimil et al. 2005 (PNAS): values are put on the <span class="mono">2^(40−Ct)/10</span> scale after normalising to the reference genes, where ${F} equals Ct ${ctEq}, the detection limit. Non-detects get ${F}, any lower value is raised to ${F}, and logs are taken afterwards. The same point is used for −ΔCt, fold change, statistics and graphs. A failed well in a sample whose other wells amplified stays excluded.</div>
+    <div class="hint" style="max-width:76ch">When a gene has no detected wells in a sample (nothing amplified, or every well was marked <b>ND</b> on Check &amp; exclude), that sample is normally left out. Wells you <b>excluded</b> are missing data and never get the floor. Turn this on to give it a small fixed value instead, following Güimil et al. 2005 (PNAS): values are put on the <span class="mono">2^(40−Ct)/10</span> scale after normalising to the reference genes, where ${F} equals Ct ${ctEq}, the detection limit. Non-detects get ${F}, any lower value is raised to ${F}, and logs are taken afterwards. The same point is used for −ΔCt, fold change, statistics and graphs. A failed or ND well in a sample whose other wells amplified is ignored.</div>
     <div class="row" style="align-items:center">
       <label class="tag ${S.ndFloor?'on':''}" style="margin-bottom:0"><input type="checkbox" ${S.ndFloor?'checked':''} onchange="S.ndFloor=this.checked;${rerender}();setFoot();touchAutosave()"> Set non-detects to the floor</label>
       <div class="field" style="width:120px;margin-bottom:0"><label>Floor value <span class="note">= Ct ${ctEq}</span></label><input type="number" step="0.05" min="0.0001" value="${F}" onchange="setNdFloorVal(this.value);${rerender}();setFoot();touchAutosave()"></div>
@@ -2126,7 +2134,7 @@ function loadDemo(){
 }
 function resetAll(quiet){
   if(!quiet && !confirm("Clear everything and start over?"))return;
-  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),meta:{},metaFields:defaultMetaFields(),fcCal:{},fcCtrl:null,ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
+  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),ndWells:new Set(),meta:{},metaFields:defaultMetaFields(),fcCal:{},fcCtrl:null,ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
   S._paintSample="";S._paintPrimer="";S._anchor=null;
   S._primerText=null;S._repN=3;S._sPrefix="";S._sStart=1;S._curPlate=0;
   S._projId=null;S._projName="";
@@ -2141,6 +2149,7 @@ function serializeProject(){
   const o={_format:"qpcr-project-v1", savedAt:new Date().toISOString()};
   for(const k of PERSIST_KEYS) o[k]=S[k];
   o.excluded=[...S.excluded];
+  o.ndWells=[...S.ndWells];
   return o;
 }
 function restoreProject(o){
@@ -2160,6 +2169,7 @@ function restoreProject(o){
   }
   refreshPrimerList();
   S.excluded=new Set(o.excluded||[]);
+  S.ndWells=new Set(o.ndWells||[]);
   S._view="workflow"; STEP=1;
 }
 /* ---- localStorage-backed dashboard ---- */
