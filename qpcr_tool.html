@@ -181,7 +181,7 @@ const S = {
   fcGroup: "genotype",  // (old projects) control grouping, read into fcCtrl
   fcControl: "",        // (old projects) control group
   fcWithin: "",         // (old projects) "normalise within" field
-  gGene:"", gGroup:"genotype", gGroup2:"", gType:"dot", gValue:"expr",
+  gGene:"", gGroup:"genotype", gGroup2:"", gGroup3:"", gType:"dot", gValue:"expr",
   gLetters:true, gPoints:true, gLogY:false, gPalette:"lab", gYMin:"", gYMax:"", gOrder:[],
   ndFloor:false,       // give sample×gene with no usable wells the floor value (2^(40−Ct)/10 scale)
   ndFloorVal:0.2,      // floor on the 2^(40−Ct)/10 scale; 0.2 ≡ Ct 39
@@ -1353,6 +1353,7 @@ function removeField(key){
   if(S.fcWithin===key) S.fcWithin="";
   if(S.fcCtrl) delete S.fcCtrl[key];
   if(S.gGroup2===key) S.gGroup2="";
+  if(S.gGroup3===key) S.gGroup3="";
   S.gOrder=[];
   rerenderKeepingPlace(pageMeta); setFoot(); touchAutosave();
 }
@@ -1447,6 +1448,7 @@ function pageQC(){
     ${(()=>{const ce=computeExpression(); return (ce.noRefPlates.length?`<div class="callout warn small" style="margin-top:6px">${noRefPlateText(ce.noRefPlates)}</div>`:"")+(ce.hkDropped.length?`<div class="callout warn small" style="margin-top:6px">${hkMissingText(ce.hkDropped)}</div>`:"");})()}
     ${(()=>{const ce=computeExpression(); if(!ce.nNoWells) return ""; return `<div class="small" style="color:var(--ink-soft)">${ce.nNoWells} sample × gene combination${ce.nNoWells===1?" has":"s have"} no usable wells left. ${ce.floorOn?`They are set to the floor (${fmtFloor()}) in the analysis.`:"They are left out of the analysis."} You can change this on the Results step.</div>`;})()}
   </div>
+  ${qcListCard()}
   <div class="card">
     <div class="row" style="justify-content:space-between;align-items:center"><h3>${S._qcShowAll?"All sample × primer combinations":"Flagged triplicates"}</h3>
       <label class="tag ${S._qcShowAll?'on':''}" style="margin:0"><input type="checkbox" ${S._qcShowAll?'checked':''} onchange="S._qcShowAll=this.checked;rerenderKeepingPlace(pageQC)"> Show all sample × primer combinations</label></div>
@@ -1486,6 +1488,83 @@ function qcRow(f,i){
     <label class="small" style="display:flex;gap:3px;align-items:center;white-space:nowrap;cursor:pointer" title="Mark every replicate not detected: the value gets the floor when the floor is on"><input type="checkbox" ${allND?'checked':''} onchange="toggleGroup(${i},'nd')">ND all</label>`;
   return `<tr class="${resolved?'':'flagged'}">${S.plates.length>1?`<td class="small">${escapeHTML(f.plate)}</td>`:""}<td class="mono">${f.sample}</td><td>${f.primer}</td><td>${groupBoxes}</td><td>${wellsHtml}</td>
     <td class="num">${f.range?f.range.toFixed(2):'—'}</td><td class="mono small">${melts}</td><td>${flag.join(" ")}</td></tr>`;
+}
+/* ---- exclude / mark not detected from a typed list of wells ---- */
+function qcListCard(){
+  const multi=S.plates.length>1;
+  const pl=S._qcListPlate||"__all";
+  return `<div class="card">
+    <h3>Exclude or mark not detected from a list</h3>
+    <div class="hint">Already checked the curves in CFX? Type or paste the wells here instead of finding their boxes below. Separate them with commas, spaces or new lines. Ranges work too: <span class="mono">A1-A3</span> is A1, A2, A3 and <span class="mono">A1-C1</span> is A1, B1, C1. ${multi?`With several plates, pick the plate, or put the plate name before a well with a colon (<span class="mono">Plate 2:B05</span>).`:""}</div>
+    <div class="row" style="align-items:flex-end">
+      <div class="field" style="flex:1;min-width:260px;margin-bottom:0"><label>Wells</label><textarea id="qcList" rows="3" placeholder="e.g. A01, B05, C1-C3" oninput="S._qcListText=this.value">${escapeHTML(S._qcListText||"")}</textarea></div>
+      ${multi?`<div class="field" style="width:180px;margin-bottom:0"><label>Plate</label><select onchange="S._qcListPlate=this.value">
+        <option value="__all" ${pl==="__all"?"selected":""}>All plates</option>
+        ${S.plates.map(p=>`<option value="${escapeHTML(p.name)}" ${pl===p.name?"selected":""}>${escapeHTML(p.name)}</option>`).join("")}</select></div>`:""}
+    </div>
+    <div class="btnrow" style="margin-top:10px">
+      <button class="btn small primary" onclick="applyQcList('ex')">Exclude these</button>
+      <button class="btn small" onclick="applyQcList('nd')">Mark these not detected</button>
+      <button class="btn small ghost" onclick="applyQcList('clear')">Clear marks on these</button>
+    </div>
+    ${S._qcListMsg?`<div class="small" style="margin-top:8px;color:var(--ink-soft)">${S._qcListMsg}</div>`:""}
+  </div>`;
+}
+/* "A1" / "a01" → "A1" (row letter + column number, no padding) */
+function normWell(w){ const m=String(w).trim().match(/^([A-Pa-p])0*(\d{1,2})$/); return m? m[1].toUpperCase()+parseInt(m[2],10) : null; }
+function parseWellList(text){
+  const items=[], bad=[];
+  // split on commas, semicolons, tabs and new lines; spaces too, except around a colon (plate names may contain spaces)
+  const parts=String(text||"").split(/[,;\t\n]+/).flatMap(p=>p.includes(":")?[p]:p.split(/\s+/)).map(p=>p.trim()).filter(Boolean);
+  for(const raw of parts){
+    let plate=null, t=raw;
+    const ci=raw.lastIndexOf(":"); if(ci>=0){ plate=raw.slice(0,ci).trim(); t=raw.slice(ci+1).trim(); }
+    t=t.replace(/\s+/g,"");
+    const rg=t.match(/^([A-Pa-p]\d{1,2})[-–]([A-Pa-p]\d{1,2})$/);
+    if(rg){
+      const a=normWell(rg[1]), b=normWell(rg[2]);
+      const r1=a.charCodeAt(0), r2=b.charCodeAt(0), c1=parseInt(a.slice(1)), c2=parseInt(b.slice(1));
+      if(r1===r2){ for(let c=Math.min(c1,c2);c<=Math.max(c1,c2);c++) items.push({plate,well:String.fromCharCode(r1)+c,raw}); }
+      else if(c1===c2){ for(let r=Math.min(r1,r2);r<=Math.max(r1,r2);r++) items.push({plate,well:String.fromCharCode(r)+c1,raw}); }
+      else bad.push(raw);
+      continue;
+    }
+    const w=normWell(t); if(w) items.push({plate,well:w,raw}); else bad.push(raw);
+  }
+  return {items,bad};
+}
+function applyQcList(mode){
+  const text=($("#qcList")||{}).value||S._qcListText||""; S._qcListText=text;
+  const {items,bad}=parseWellList(text);
+  // wells in the analysis, by plate and normalised well name
+  const byPlate={};
+  for(const r of buildLong()) (byPlate[r.plate] ||= {})[normWell(r.well)]=r.key;
+  const plateNames=Object.keys(byPlate), plateLC=Object.fromEntries(S.plates.map(p=>[p.name.toLowerCase(),p.name]));
+  const sel=S.plates.length>1? (S._qcListPlate||"__all") : "__all";
+  const keys=new Set(), notFound=[], badPlate=[];
+  for(const it of items){
+    let plates;
+    if(it.plate!=null){ const pn=plateLC[it.plate.toLowerCase()]; if(!pn){ badPlate.push(it.raw); continue; } plates=[pn]; }
+    else plates= sel==="__all"? plateNames : [sel];
+    let hit=false;
+    for(const pn of plates){ const k=(byPlate[pn]||{})[it.well]; if(k){ keys.add(k); hit=true; } }
+    if(!hit) notFound.push(it.plate!=null?it.raw:it.well);
+  }
+  for(const k of keys){
+    if(mode==="ex"){ S.excluded.add(k); S.ndWells.delete(k); }
+    else if(mode==="nd"){ S.ndWells.add(k); S.excluded.delete(k); }
+    else { S.excluded.delete(k); S.ndWells.delete(k); }
+  }
+  const verb=mode==="ex"?"Excluded":mode==="nd"?"Marked not detected:":"Cleared marks on";
+  const msg=[];
+  if(keys.size) msg.push(`<b>${verb} ${keys.size} well${keys.size===1?"":"s"}</b>${sel==="__all"&&S.plates.length>1&&items.some(i=>i.plate==null)?" (on every plate that has them)":""}.`);
+  else msg.push("No wells changed.");
+  if(notFound.length) msg.push(`Not in the analysis (empty, no-template control or not assigned a sample and primer): <span class="mono">${escapeHTML(uniq(notFound).join(", "))}</span>.`);
+  if(badPlate.length) msg.push(`Unknown plate: <span class="mono">${escapeHTML(uniq(badPlate).join(", "))}</span>.`);
+  if(bad.length) msg.push(`Couldn't read: <span class="mono">${escapeHTML(uniq(bad).join(", "))}</span>.`);
+  if(mode==="nd"&&keys.size&&!S.ndFloor) msg.push(`<span style="color:var(--amber)">The floor is off, so not-detected values are left out until you turn it on (Results step).</span>`);
+  S._qcListMsg=msg.join(" ");
+  rerenderKeepingPlace(pageQC); setFoot(); touchAutosave();
 }
 /* re-render without losing the reader's place: page scroll, scroll inside each table box, open <details> */
 function rerenderKeepingPlace(fn){
@@ -1901,19 +1980,31 @@ const PALETTES={
   sophie:["#5286b0","#dfa057","#ca706a","#7a9a6a","#9a7ab0","#b0906a"],
   mono:["#1f4b37","#3a6b57","#568b77","#73ab97","#90cbb7"]
 };
+/* the grouping variables of the x-axis, outermost first: Group by, then by, then by */
+function graphVars(){
+  const mv=metaVars(), out=[];
+  for(const v of [S.gGroup,S.gGroup2,S.gGroup3]){ if(!v) break; if(mv.includes(v)&&!out.includes(v)) out.push(v); }
+  return out;
+}
+function graphLevels(s,vars){ return vars.map(v=>(S.meta[s]||{})[v]||"(blank)"); }
+function graphKey(s,vars){ return graphLevels(s,vars).join(" / "); }
+/* wild type first: a value named WT / wild type, or a genotype set as the reference of its background */
+function isWTValue(v){ return WT_RE.test(v) || Object.keys(S.bgMap||{}).some(g=>g===v && refFor(S.bgMap[g])===v); }
+function wtFirstCmp(a,b){ return (isWTValue(b)-isWTValue(a)) || natCmp(a,b); }
+/* default x-axis order: level by level (outer variable first), WT first within each level */
 function currentGroupKeys(){
-  const gv=S.gGroup, gv2=S.gGroup2, keys=new Set();
+  const vars=graphVars(), levels={};
   const within=(S.statWithin||[]).filter(v=>metaVars().includes(v));
   const blockIdx={}, keyBlock={};
   for(const s of analysisSamples()){
-    const a=(S.meta[s]||{})[gv]||"(blank)";
-    const k=(!gv2||gv2===gv)? a : a+" / "+((S.meta[s]||{})[gv2]||"(blank)");
-    keys.add(k);
+    const k=graphKey(s,vars);
+    if(!(k in levels)) levels[k]=graphLevels(s,vars);
     if(within.length){ const b=blockKey(s,within); if(!(b in blockIdx)) blockIdx[b]=Object.keys(blockIdx).length; if(!(k in keyBlock)) keyBlock[k]=b; }
   }
-  let base=[...keys].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
-  if(within.length) base.sort((a,b)=>(blockIdx[keyBlock[a]]-blockIdx[keyBlock[b]])||(WT_RE.test(b)-WT_RE.test(a))||natCmp(a,b));
-  if(S.gOrder&&S.gOrder.length){ base=[...S.gOrder.filter(k=>keys.has(k)), ...base.filter(k=>!S.gOrder.includes(k))]; }
+  const tupleCmp=(a,b)=>{ const A=levels[a], B=levels[b]; for(let i=0;i<A.length;i++){ const c=wtFirstCmp(A[i],B[i]); if(c) return c; } return 0; };
+  let base=Object.keys(levels).sort(tupleCmp);
+  if(within.length) base.sort((a,b)=>(blockIdx[keyBlock[a]]-blockIdx[keyBlock[b]])||tupleCmp(a,b));
+  if(S.gOrder&&S.gOrder.length){ base=[...S.gOrder.filter(k=>k in levels), ...base.filter(k=>!S.gOrder.includes(k))]; }
   return base;
 }
 function moveCat(i,dir){
@@ -1921,9 +2012,9 @@ function moveCat(i,dir){
   [ord[i],ord[j]]=[ord[j],ord[i]]; S.gOrder=ord; pageGraphs();
 }
 function graphDataset(gene){
-  const gv=S.gGroup, gv2=S.gGroup2;
+  const vars=graphVars();
   const ce=computeExpression(); const {res}=ce;
-  const keyOf=r=>{const a=(S.meta[r.sample]||{})[gv]||"(blank)"; if(!gv2||gv2===gv)return a; const b=(S.meta[r.sample]||{})[gv2]||"(blank)"; return a+" / "+b;};
+  const keyOf=r=>graphKey(r.sample,vars);
   let valMap, floorY=null, floorOfS=null, fcBg=false;
   const fOn=ce.floorOn, nf=ce.ndctFloor;
   if(S.gValue==="fc"){const fc=runFoldChange(); fcBg=fc.bgMode; const byS={}, flS={};
@@ -1970,7 +2061,13 @@ function chartSVG(ds,{W=680,H=440,thumb=false}={}){
   const {groups,order,letters,label,gene}=ds;
   const pal=PALETTES[S.gPalette]||PALETTES.lab;
   const showDet = !thumb && S.ndFloor && ds.flags;
-  const padL=thumb?46:64, padB=(thumb?54:84)+(showDet?28:0), padT=thumb?26:34, padR=16;
+  const maxLbl=thumb?9:40, longest=Math.min(maxLbl,Math.max(0,...order.map(n=>n.length)));
+  const extraB=thumb?0:Math.max(0,Math.round((longest-16)*4.6));   // rotated labels longer than ~16 characters need more room
+  H+=extraB;
+  // the first rotated label reaches left of its group: leave room so it isn't cut off
+  const firstLen=order.length?Math.min(maxLbl,order[0].length):0, lblReach=firstLen*(thumb?9:12)*0.45;
+  const padL0=thumb?46:64, padL=thumb?padL0:Math.max(padL0, Math.round(lblReach-(W-padL0-16)/Math.max(1,order.length)/2+8));
+  const padB=(thumb?54:84)+extraB+(showDet?28:0), padT=thumb?26:34, padR=16;
   const logY = S.gLogY && S.gValue!=="ndct";
   let allv=[].concat(...order.map(n=>groups[n]));
   if(isNum(ds.floorY) && ds.anyFloored && !(logY&&ds.floorY<=0)) allv=allv.concat([ds.floorY]);
@@ -2057,13 +2154,13 @@ function chartSVG(ds,{W=680,H=440,thumb=false}={}){
     const dOff = showDet?16:0;
     if(showDet){ const fl2=(ds.flags||{})[n]||[]; const nd=fl2.filter(Boolean).length; s+=`<text x="${cx}" y="${H-padB+13}" text-anchor="middle" font-size="${fs-1}" fill="${nd?'#a8342e':'#8695a6'}">${a.length-nd}/${a.length}</text>`; }
     // x label
-    const lbl=n.length>(thumb?9:16)?n.slice(0,thumb?9:16)+"…":n;
+    const lbl=escapeHTML(n.length>maxLbl?n.slice(0,maxLbl)+"…":n);
     const rotate = order.length>3 || n.length>8;
     if(rotate) s+=`<text x="${cx}" y="${H-padB+12+dOff}" text-anchor="end" font-size="${fs}" fill="#4a5666" transform="rotate(-35 ${cx} ${H-padB+12+dOff})">${lbl}</text>`;
     else s+=`<text x="${cx}" y="${H-padB+16+dOff}" text-anchor="middle" font-size="${fs}" fill="#4a5666">${lbl}</text>`;
   });
   // group-axis title
-  const gtitle=S.gGroup2&&S.gGroup2!==S.gGroup? (S.gGroup+" / "+S.gGroup2): S.gGroup;
+  const gtitle=escapeHTML(graphVars().map(varLabel).join(" / "));
   s+=`<text x="${padL+plotW/2}" y="${H-6}" text-anchor="middle" font-size="${fs}" fill="#4a5666" font-weight="600">${gtitle}</text>`;
   // title
   s+=`<text x="${padL}" y="${padT-12}" font-size="${thumb?12:15}" font-style="italic" font-weight="700" fill="#1b2430">${gene}</text>`;
@@ -2077,25 +2174,30 @@ function pageGraphs(){
   const goi=goiList();
   if(!S.gGene||!goi.includes(S.gGene))S.gGene=goi[0]||"";
   if(!vars.includes(S.gGroup))S.gGroup=vars[0]||"genotype";
+  if(!vars.includes(S.gGroup2)||S.gGroup2===S.gGroup) S.gGroup2="";
+  if(!S.gGroup2||!vars.includes(S.gGroup3)||S.gGroup3===S.gGroup||S.gGroup3===S.gGroup2) S.gGroup3="";
   m.innerHTML=`
   <div class="pagehead"><div class="eyebrow">Step 8</div><h2>Graphs</h2>
     <p>Plot your results however you like. Pick a gene, what to group by, and the chart style — everything updates live. Download any chart as SVG (vector, for figures) or PNG.</p></div>
   <div class="card">
     <div class="row">
-      <div class="field" style="width:150px"><label>Gene</label><select onchange="S.gGene=this.value;drawGraphs()">${goi.map(g=>`<option ${g===S.gGene?'selected':''}>${g}</option>`).join("")}</select></div>
-      <div class="field" style="width:170px"><label>Value</label><select onchange="S.gValue=this.value;if(this.value==='paper')S.gLogY=true;pageGraphs()">
+      <div class="field" style="width:130px"><label>Gene</label><select onchange="S.gGene=this.value;drawGraphs()">${goi.map(g=>`<option ${g===S.gGene?'selected':''}>${g}</option>`).join("")}</select></div>
+      <div class="field" style="width:165px"><label>Value</label><select onchange="S.gValue=this.value;if(this.value==='paper')S.gLogY=true;pageGraphs()">
         <option value="expr" ${S.gValue==="expr"?'selected':''}>Expression 2^−ΔCt</option>
         <option value="paper" ${S.gValue==="paper"?'selected':''}>Expression 2^(40−Ct)/10</option>
         <option value="ndct" ${S.gValue==="ndct"?'selected':''}>−ΔCt</option>
         <option value="fc" ${S.gValue==="fc"?'selected':''}>Fold change</option></select></div>
-      <div class="field" style="width:130px"><label>Chart</label><select onchange="S.gType=this.value;drawGraphs()">
+      <div class="field" style="width:120px"><label>Chart</label><select onchange="S.gType=this.value;drawGraphs()">
         <option value="dot" ${S.gType==="dot"?'selected':''}>Dot plot</option>
         <option value="bar" ${S.gType==="bar"?'selected':''}>Bar (mean±SEM)</option>
         <option value="box" ${S.gType==="box"?'selected':''}>Box plot</option></select></div>
-      <div class="field" style="width:150px"><label>Group by</label><select onchange="S.gGroup=this.value;S.gOrder=[];pageGraphs()">${vars.map(v=>`<option value="${v}" ${v===S.gGroup?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>
-      <div class="field" style="width:150px"><label>Then by <span class="note">optional</span></label><select onchange="S.gGroup2=this.value;S.gOrder=[];pageGraphs()">
+      <div class="field" style="width:135px"><label>Group by</label><select onchange="S.gGroup=this.value;S.gOrder=[];pageGraphs()">${vars.map(v=>`<option value="${v}" ${v===S.gGroup?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>
+      <div class="field" style="width:135px"><label>Then by <span class="note">optional</span></label><select onchange="S.gGroup2=this.value;if(!this.value)S.gGroup3='';S.gOrder=[];pageGraphs()">
         <option value="" ${S.gGroup2===""?'selected':''}>— none —</option>
         ${vars.filter(v=>v!==S.gGroup).map(v=>`<option value="${v}" ${v===S.gGroup2?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>
+      ${S.gGroup2?`<div class="field" style="width:135px"><label>Then by <span class="note">optional</span></label><select onchange="S.gGroup3=this.value;S.gOrder=[];pageGraphs()">
+        <option value="" ${!S.gGroup3?'selected':''}>— none —</option>
+        ${vars.filter(v=>v!==S.gGroup&&v!==S.gGroup2).map(v=>`<option value="${v}" ${v===S.gGroup3?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join("")}</select></div>`:``}
     </div>
     <div class="row" style="margin-top:2px">
       <label class="tag ${S.gLetters?'on':''}"><input type="checkbox" ${S.gLetters?'checked':''} onchange="S.gLetters=this.checked;drawGraphs()"> Significance letters</label>
@@ -2113,7 +2215,7 @@ function pageGraphs(){
     <div style="margin-top:8px">${withinTags(null,"pageGraphs")}</div>
     ${(()=>{const ck=currentGroupKeys(); if(ck.length<2)return ''; return `<div class="row" style="margin-top:10px;align-items:center;gap:6px">
       <span class="small" style="font-weight:600;color:var(--ink-soft);margin-right:2px">X-axis order:</span>
-      ${ck.map((k,i)=>`<span class="tag" style="gap:5px;cursor:default">${i>0?`<button class="btn small ghost" style="padding:0 3px" title="move left" onclick="moveCat(${i},-1)">◀</button>`:'<span style="width:9px;display:inline-block"></span>'}<span>${k}</span>${i<ck.length-1?`<button class="btn small ghost" style="padding:0 3px" title="move right" onclick="moveCat(${i},1)">▶</button>`:'<span style="width:9px;display:inline-block"></span>'}</span>`).join('')}
+      ${ck.map((k,i)=>`<span class="tag" style="gap:5px;cursor:default">${i>0?`<button class="btn small ghost" style="padding:0 3px" title="move left" onclick="moveCat(${i},-1)">◀</button>`:'<span style="width:9px;display:inline-block"></span>'}<span>${escapeHTML(k)}</span>${i<ck.length-1?`<button class="btn small ghost" style="padding:0 3px" title="move right" onclick="moveCat(${i},1)">▶</button>`:'<span style="width:9px;display:inline-block"></span>'}</span>`).join('')}
       ${S.gOrder&&S.gOrder.length?`<button class="btn small" onclick="S.gOrder=[];pageGraphs()">Reset order</button>`:''}
     </div>`;})()}
     ${S.ndFloor?`<div class="callout info small" style="margin-top:8px">Hollow points are samples with no usable wells (or detected below the floor), set to ${fmtFloor()} on the 2^(40−Ct)/10 scale, i.e. Ct ${round(ndFloorCt(),1)}. The dashed line marks that level${S.gValue==="fc"&&(S.fcWithin||S.fcMode==="background")?"; with fold change it is drawn per group, because each calibrator gives its own level":""}. The numbers under each group are detected / total. ${S.gValue==="paper"&&!S.gLogY?"Use a log y-axis for this scale; on a linear axis the non-detects sit on zero.":""}</div>`:``}
@@ -2184,8 +2286,8 @@ function loadDemo(){
 }
 function resetAll(quiet){
   if(!quiet && !confirm("Clear everything and start over?"))return;
-  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),ndWells:new Set(),meta:{},metaFields:defaultMetaFields(),fcCal:{},fcCtrl:null,ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
-  S._paintSample="";S._paintPrimer="";S._anchor=null;
+  Object.assign(S,{experiment:"",plates:[],primers:[],housekeeping:[],excluded:new Set(),ndWells:new Set(),meta:{},metaFields:defaultMetaFields(),fcCal:{},fcCtrl:null,ctThreshold:0.5,meltTol:1.0,override:{},dropNTC:true,statGroup:"genotype",correction:"BH",alpha:0.05,fcGroup:"genotype",fcControl:"",fcWithin:"",gGene:"",gGroup:"genotype",gGroup2:"",gGroup3:"",gType:"dot",gValue:"expr",gLetters:true,gPoints:true,gLogY:false,gPalette:"lab",gYMin:"",gYMax:"",gOrder:[],ndFloor:false,ndFloorVal:0.2,dropSamples:[],bgMap:{},bgRef:{},fcMode:"group",fcCalCond:"",fcCalInoc:"",statWithin:[],rTissue:"",rUnderscore:true});
+  S._paintSample="";S._paintPrimer="";S._anchor=null;S._qcListText="";S._qcListMsg="";S._qcListPlate="__all";
   S._primerText=null;S._repN=3;S._sPrefix="";S._sStart=1;S._curPlate=0;
   S._projId=null;S._projName="";
   STEP=0; S._view="workflow"; if(!quiet)render();
@@ -2194,7 +2296,7 @@ function resetAll(quiet){
 /* ============================================================
    PART 3 — projects: save / load / dashboard
    ============================================================ */
-const PERSIST_KEYS=["experiment","plates","primers","housekeeping","meta","metaFields","fcCal","fcCtrl","ctThreshold","meltTol","override","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
+const PERSIST_KEYS=["experiment","plates","primers","housekeeping","meta","metaFields","fcCal","fcCtrl","ctThreshold","meltTol","override","dropNTC","statGroup","correction","alpha","fcGroup","fcControl","fcWithin","gGene","gGroup","gGroup2","gGroup3","gType","gValue","gLetters","gPoints","gLogY","gPalette","gYMin","gYMax","gOrder","ndFloor","ndFloorVal","dropSamples","bgMap","bgRef","fcMode","fcCalCond","fcCalInoc","statWithin","rTissue","rUnderscore"];
 function serializeProject(){
   const o={_format:"qpcr-project-v1", savedAt:new Date().toISOString()};
   for(const k of PERSIST_KEYS) o[k]=S[k];
